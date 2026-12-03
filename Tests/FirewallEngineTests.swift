@@ -42,6 +42,7 @@ private final class EngineScenario: FirewallEnvironment {
     var observed: HappPin
     var verify: (Int, String) async throws -> Void = { _, _ in }
     var networkChecks: [NetworkCheck] = []
+    var beforePFOperation: (() -> Void)?
     private(set) var countryRequests = [String]()
     private(set) var launchedTrial: UUID?
     private(set) var ensuredConnection = false
@@ -53,7 +54,10 @@ private final class EngineScenario: FirewallEnvironment {
 
     func loadState() throws -> PersistentFirewall { disk }
     func saveState(_ state: PersistentFirewall) throws { disk = state }
-    func withPFOperation<T>(_ operation: () throws -> T) throws -> T { try operation() }
+    func withPFOperation<T>(_ operation: () throws -> T) throws -> T {
+        beforePFOperation?()
+        return try operation()
+    }
 
     func selectedServer() throws -> String { observed.serverID }
     func selectedServerName(serverID: String) -> String? { serverID }
@@ -100,6 +104,27 @@ private actor SuspendedCountryReply {
 }
 
 final class FirewallEngineTests: XCTestCase {
+    func testServiceRechecksTrialAfterItWaitsForPFOperation() async throws {
+        let original = pin()
+        let scenario = EngineScenario(pin: original, enabled: true)
+        let old = UUID()
+        let new = UUID()
+        scenario.disk.trialID = old
+        scenario.disk.trialDeadline = scenario.now.addingTimeInterval(1)
+        let engine = await makeEngine(scenario)
+        scenario.now.addTimeInterval(1)
+        scenario.beforePFOperation = { [unowned scenario] in
+            scenario.disk.trialID = new
+            scenario.disk.trialDeadline = scenario.now.addingTimeInterval(45)
+        }
+
+        let reply = try decode(await engine.expireTrial(old))
+        XCTAssertEqual(reply.mode, .locked)
+        XCTAssertTrue(scenario.disk.enabled)
+        XCTAssertEqual(scenario.disk.trialID, new)
+        XCTAssertEqual(scenario.pf.changes, [.installLocked(original)])
+    }
+
     private func pin(server: String = "approved", process: Int32 = 1, address: String = "192.0.2.1") -> HappPin {
         HappPin(serverID: server, processID: process, processBirth: UInt64(process),
                 peers: [Peer(host: address, port: 443)], tunnelInterface: "utun3")

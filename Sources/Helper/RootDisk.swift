@@ -19,10 +19,15 @@ enum RootDisk {
         guard FileManager.default.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: mode]) else {
             throw FirewallFailure.command("Не удалось сохранить конфигурацию firewall")
         }
+        defer { try? FileManager.default.removeItem(at: temp) }
         let handle = try FileHandle(forWritingTo: temp)
-        try handle.synchronize(); try handle.close()
+        do { try handle.synchronize() }
+        catch {
+            try? handle.close()
+            throw error
+        }
+        try handle.close()
         guard rename(temp.path, destination.path) == 0 else {
-            try? FileManager.default.removeItem(at: temp)
             throw FirewallFailure.command("Не удалось обновить конфигурацию firewall")
         }
     }
@@ -53,6 +58,18 @@ struct PersistentFirewall: Codable {
 
     func isExpiredTrial(_ id: UUID, now: Date = Date()) -> Bool {
         enabled && trialID == id && (trialDeadline.map { $0 <= now } ?? false)
+    }
+}
+
+enum TrialRecovery {
+    static func expire(_ trial: UUID, withLock: (() throws -> Bool) throws -> Bool,
+                       loadState: @escaping () throws -> PersistentFirewall, now: @escaping () -> Date = Date.init,
+                       disable: @escaping (inout PersistentFirewall) throws -> Void) throws -> Bool {
+        try withLock {
+            guard var state = try? loadState(), state.isExpiredTrial(trial, now: now()) else { return false }
+            try disable(&state)
+            return true
+        }
     }
 }
 

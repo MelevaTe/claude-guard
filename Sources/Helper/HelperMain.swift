@@ -46,13 +46,12 @@ struct HelperMain {
             (connection.remoteObjectProxyWithErrorHandler { _ in } as? FirewallControl)?.expireTrial(trial.uuidString) { _ in done.signal() }
             _ = done.wait(timeout: .now() + 4)
             connection.invalidate()
-            let recovered = try RootDisk.withPFOperation {
-                guard var state = try? RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL),
-                      state.isExpiredTrial(trial) else { return false }
+            let recovered = try TrialRecovery.expire(trial, withLock: RootDisk.withPFOperation, loadState: {
+                try RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL)
+            }, disable: { state in
                 try PFController().disable(state: &state)
                 GuardJournal().record("trial_ended", "Независимый таймер снял правила Claude Guard")
-                return true
-            }
+            })
             if recovered {
                 if let installation = try? RootDisk.load(HelperInstallation.self, from: RootDisk.installationURL) {
                     RootInstaller.ensureHappConnected(installation)
