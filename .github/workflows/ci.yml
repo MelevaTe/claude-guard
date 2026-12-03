@@ -10,7 +10,7 @@ permissions:
 jobs:
   macos:
     name: macOS build and tests
-    runs-on: xcode-27
+    runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
       - name: Check out source
@@ -24,5 +24,5 @@ jobs:
       - name: Build unsigned Release
         run: |
           xcodebuild -project ClaudeGuard.xcodeproj -scheme ClaudeGuard \
-            -configuration Release -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath build/CI CODE_SIGNING_ALLOWED=NO build
+            -configuration Release -destination 'generic/platform=macOS' \
+            -derivedDataPath build/CI ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
