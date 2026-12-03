@@ -448,7 +448,12 @@ actor FirewallEngine {
         journal.record("happ_reconnect", proxyFailed
             ? "Прокси не ответил на геопроверку. Запрашиваем подключение прежнего сервера"
             : "Запрашиваем подключение прежнего сервера после возврата сети")
-        RootInstaller.connectHapp(installation)
+        if RootInstaller.connectHapp(installation) {
+            journal.record("happ_reconnect_sent", "Система приняла команду подключения HAPP")
+        } else {
+            value.activity = .waitingForHapp
+            journal.record("happ_reconnect_failed", "Не удалось передать команду подключения HAPP")
+        }
     }
 
     private func hasDefaultNetwork() -> Bool {

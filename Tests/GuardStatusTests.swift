@@ -2,6 +2,69 @@ import XCTest
 @testable import GuardCore
 
 final class GuardStatusTests: XCTestCase {
+    @MainActor
+    func testLostMutationReplyUsesFreshStatusWithoutSendingAgain() async throws {
+        let now = Date()
+        for mode: FirewallMode in [.off, .locked, .allowed] {
+            var events = [String]()
+            let current = FirewallStatus(mode: mode, enabled: mode != .off, reason: "",
+                                         country: mode == .allowed ? "DE" : nil,
+                                         checkedAt: mode == .allowed ? now : nil,
+                                         rulesVerified: mode != .off)
+            let resolved = try await ProtectionCommand.resolve(send: {
+                events.append("send")
+                throw URLError(.timedOut)
+            }, refreshing: {
+                events.append("refreshing")
+            }, readStatus: {
+                events.append("status")
+                return current
+            })
+            XCTAssertEqual(events, ["send", "refreshing", "status"])
+            XCTAssertEqual(resolved.mode, mode)
+            XCTAssertEqual(resolved.enabled, mode != .off)
+            if mode == .allowed {
+                XCTAssertNotNil(resolved.confirmationIssue(expectedCountry: "DE",
+                    now: now.addingTimeInterval(HealthTiming.staleAfter)))
+            }
+        }
+    }
+
+    @MainActor
+    func testUnavailableStatusLeavesOutcomeUnconfirmed() async {
+        var refreshing = false
+        do {
+            _ = try await ProtectionCommand.resolve(send: {
+                throw URLError(.timedOut)
+            }, refreshing: {
+                refreshing = true
+            }, readStatus: {
+                throw URLError(.cannotConnectToHost)
+            })
+            XCTFail("An unavailable service cannot confirm the outcome")
+        } catch {
+            XCTAssertTrue(refreshing)
+            XCTAssertEqual((error as? URLError)?.code, .cannotConnectToHost)
+        }
+    }
+
+    @MainActor
+    func testRejectedBeforeSendDoesNotReconcile() async {
+        do {
+            _ = try await ProtectionCommand.resolve(send: {
+                throw FirewallCommandNotSent(message: "No proxy")
+            }, refreshing: {
+                XCTFail("The command was not dispatched")
+            }, readStatus: {
+                XCTFail("Unexpected status request")
+                throw URLError(.badServerResponse)
+            })
+            XCTFail("The command was not dispatched")
+        } catch {
+            XCTAssertEqual((error as? FirewallCommandNotSent)?.message, "No proxy")
+        }
+    }
+
     func testSystemExitDistinguishesMismatchFromMissingEvidence() {
         XCTAssertEqual(NetworkCheck.systemExit(country: "DE", expected: "DE").outcome, .confirmed)
         XCTAssertEqual(NetworkCheck.systemExit(country: "NL", expected: "DE").outcome, .violation)

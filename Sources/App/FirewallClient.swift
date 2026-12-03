@@ -35,11 +35,14 @@ final class FirewallClient {
     }
     func call(_ action: String, country: String? = nil) async throws -> FirewallStatus {
         connect()
-        guard let connection else { throw GuardError.unavailable("Фоновая служба недоступна") }
+        guard let connection else { throw FirewallCommandNotSent(message: "Фоновая служба недоступна") }
         let data: Data = try await withCheckedThrowingContinuation { continuation in
             let once = FirewallReply<Data>(continuation)
             let proxy = connection.remoteObjectProxyWithErrorHandler { once.finish(.failure($0)) } as? FirewallControl
-            guard let proxy else { once.finish(.failure(GuardError.unavailable("Фоновая служба недоступна"))); return }
+            guard let proxy else {
+                once.finish(.failure(FirewallCommandNotSent(message: "Фоновая служба недоступна")))
+                return
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + (action == "status" ? 2 : 25)) {
                 once.finish(.failure(GuardError.unavailable("Служба не ответила. Проверьте состояние защиты")))
             }
@@ -47,7 +50,7 @@ final class FirewallClient {
             switch action {
             case "select-country":
                 guard let country else {
-                    once.finish(.failure(GuardError.unavailable("Выберите страну выхода")))
+                    once.finish(.failure(FirewallCommandNotSent(message: "Выберите страну выхода")))
                     return
                 }
                 proxy.selectCountry(country, reply: reply)

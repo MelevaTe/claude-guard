@@ -25,7 +25,9 @@ struct GuardView: View {
         }
     }
     private var statusText: String {
-        if controller.state == .loading { return "Запрашиваем данные фоновой службы…" }
+        if controller.state == .loading {
+            return controller.detail.isEmpty ? "Запрашиваем данные фоновой службы…" : controller.detail
+        }
         if controller.state == .error { return controller.detail }
         if let advice = controller.recoveryAdvice { return advice }
         switch controller.activity {
@@ -153,7 +155,7 @@ struct GuardView: View {
             if controller.installed {
                 if controller.needsServerApproval {
                     Button("Подтвердить сервер HAPP…") { controller.approveHappServer() }
-                        .disabled(controller.busy || controller.trialDeadline != nil)
+                        .disabled(!controller.canChangeProtection || controller.trialDeadline != nil)
                 }
                 Button("Проверить защиту…") { controller.checkNetwork() }
                     .disabled(controller.checkingNetwork || controller.busy)
