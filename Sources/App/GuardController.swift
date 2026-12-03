@@ -15,6 +15,7 @@ final class GuardController: ObservableObject {
     @Published private(set) var selectedCountry = CountryCatalog.defaultCode
     @Published private(set) var recentIncidents: [GuardIncident] = []
     @Published private(set) var needsServerApproval = false
+    @Published private var serverApproval: HappApprovalCandidate?
     @Published private(set) var needsCountryReview = false
     @Published private(set) var helperNeedsUpdate = false
     @Published private(set) var recoveryNeedsAttention = false
@@ -116,7 +117,12 @@ final class GuardController: ObservableObject {
     }
 
     var recoveryAdvice: String? {
-        if needsServerApproval { return "В HAPP изменился сервер или его адреса. Подтвердите сервер в меню." }
+        if needsServerApproval {
+            if trialDeadline != nil { return "Подтверждение сервера доступно после пробного режима." }
+            if helperNeedsUpdate { return "Обновите фоновую службу, чтобы подтвердить сервер." }
+            if serverApproval == nil { return "Ждём сведения о выбранном сервере HAPP." }
+            return "В HAPP изменился сервер или его адреса. Подтвердите сервер в меню."
+        }
         if needsCountryReview { return "Страна выхода не совпадает. Проверьте выбранный сервер в HAPP." }
         if recoveryIssue == .networkPolicyViolation { return detail }
         if recoveryNeedsAttention, state != .error {
@@ -167,6 +173,7 @@ final class GuardController: ObservableObject {
         if helperNeedsUpdate != outdated { helperNeedsUpdate = outdated }
         let approval = status.needsServerApproval == true
         if needsServerApproval != approval { needsServerApproval = approval }
+        if serverApproval != status.serverApproval { serverApproval = status.serverApproval }
         let countryReview = status.needsCountryReview == true
         if needsCountryReview != countryReview { needsCountryReview = countryReview }
         let check = status.mode == .allowed && issue == nil ? status.checkedAt : nil
@@ -233,6 +240,7 @@ final class GuardController: ObservableObject {
         activity = nil
         recoveryIssue = nil
         needsServerApproval = false
+        serverApproval = nil
         needsCountryReview = false
     }
 
@@ -334,16 +342,38 @@ final class GuardController: ObservableObject {
             }
         }
     }
+    var canApproveHappServer: Bool {
+        protectionEnabled && needsServerApproval && canChangeProtection && !helperNeedsUpdate
+            && trialDeadline == nil && serverApproval != nil
+    }
+
     func approveHappServer() {
-        guard protectionEnabled, needsServerApproval, canChangeProtection else { return }
-        presentDialog?(.confirmation(title: "Проверить выбранный сервер HAPP?",
-                                     message: "Доступ возобновится после подтверждения выбранной страны выхода.",
+        guard canApproveHappServer, let candidate = serverApproval else { return }
+        let change = candidate.serverChanged ? "Выбран другой сервер HAPP." : "У прежнего сервера появились новые адреса."
+        let name = candidate.serverName.map { "\nСервер «\($0)»." } ?? ""
+        let message = change + name + "\nАдресов в проверке: \(candidate.peerCount). Доступ откроется после проверки страны выхода."
+        presentDialog?(.confirmation(title: "Проверить сервер HAPP?",
+                                     message: message,
                                      button: "Проверить", role: nil, action: { [weak self] in
-            guard let self, self.protectionEnabled, self.needsServerApproval else { return }
-            self.recheck()
+            self?.confirmHappServer(candidate)
         }))
     }
 
+    private func confirmHappServer(_ candidate: HappApprovalCandidate) {
+        guard canApproveHappServer, serverApproval?.id == candidate.id else {
+            showNotice("Кандидат HAPP изменился или устарел. Откройте подтверждение заново.")
+            return
+        }
+        busy = true
+        statusRevision = UUID()
+        Task {
+            defer { busy = false }
+            await runProtectionCommand("approve-happ-server", candidateID: candidate.id)
+            if needsServerApproval {
+                showNotice("Кандидат HAPP изменился или устарел. Откройте подтверждение заново.")
+            }
+        }
+    }
     func checkNetwork() {
         guard !checkingNetwork else { return }
         checkingNetwork = true
@@ -397,11 +427,11 @@ final class GuardController: ObservableObject {
         }
     }
 
-    private func runProtectionCommand(_ action: String) async {
+    private func runProtectionCommand(_ action: String, candidateID: UUID? = nil) async {
         defer { statusRevision = UUID() }
         do {
             let status = try await ProtectionCommand.resolve(send: {
-                try await client.call(action)
+                try await client.call(action, candidateID: candidateID)
             }, refreshing: {
                 statusRevision = UUID()
                 startingTrial = false
@@ -438,6 +468,7 @@ final class GuardController: ObservableObject {
             trialDeadline = nil
             recentIncidents = []
             needsServerApproval = false
+            serverApproval = nil
             needsCountryReview = false
             helperNeedsUpdate = false
             updateAlerts()

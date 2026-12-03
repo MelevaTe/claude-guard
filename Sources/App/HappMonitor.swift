@@ -24,14 +24,27 @@ enum HappMonitor {
         return String(decoding: data, as: UTF8.self)
     }
 
-    static func selectedServer(home: URL) throws -> String {
+    private static func preferences(home: URL) throws -> [String: Any] {
         let preferences = home.appendingPathComponent("Library/Preferences/com.happ.plist")
         let data = try Data(contentsOf: preferences)
-        let values = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] ?? [:]
+        return try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] ?? [:]
+    }
+
+    static func selectedServer(home: URL) throws -> String {
+        let values = try preferences(home: home)
         guard let serverID = values["Preferences.lastServerGuid"] as? String, !serverID.isEmpty else {
             throw GuardError.unavailable("Не удалось определить выбранный сервер HAPP")
         }
         return serverID
+    }
+
+    static func selectedServerName(home: URL, serverID: String) -> String? {
+        guard let values = try? preferences(home: home),
+              values["Preferences.lastServerGuid"] as? String == serverID,
+              let name = values["Preferences.lastServerName"] as? String,
+              !name.contains("://") else { return nil }
+        let title = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return title.isEmpty ? nil : String(title.prefix(80))
     }
 
     static func capturePin(home: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -70,6 +83,15 @@ enum HappMonitor {
     static func sameIdentity(_ current: HappPin, _ approved: HappPin) -> Bool {
         current.serverID == approved.serverID && current.processID == approved.processID
             && current.processBirth == approved.processBirth && current.tunnelInterface == approved.tunnelInterface
+    }
+
+    static func approvalPin(home: URL) throws -> HappPin {
+        let observed = try capturePin(home: home, includeConnecting: true)
+        guard try selectedServer(home: home) == observed.serverID,
+              cg_process_birth(observed.processID) == observed.processBirth else {
+            throw GuardError.unavailable("HAPP переключился во время проверки")
+        }
+        return observed
     }
     static func sameRoute(_ current: HappPin, approved: HappPin) -> Bool {
         sameIdentity(current, approved) && current.peers.isSubset(of: approved.peers)

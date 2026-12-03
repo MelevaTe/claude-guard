@@ -3,6 +3,50 @@ import Darwin
 @testable import GuardCore
 
 final class FirewallRulesTests: XCTestCase {
+    func testManualApprovalBindsTheDialogToOneServerAndSnapshot() throws {
+        let now = Date(timeIntervalSinceReferenceDate: 100)
+        let first = Peer(host: "192.0.2.1", port: 443)
+        let second = Peer(host: "192.0.2.2", port: 443)
+        let original = HappPin(serverID: "original", processID: 1, processBirth: 1,
+                               peers: [first], tunnelInterface: "utun3")
+        let shown = HappPin(serverID: "A", processID: 2, processBirth: 2,
+                            peers: [first], tunnelInterface: "utun3")
+        let approval = try XCTUnwrap(PendingHappApproval(observed: shown, approved: original, now: now))
+        let id = approval.candidate.id
+        let switched = HappPin(serverID: "B", processID: 3, processBirth: 3,
+                               peers: [first], tunnelInterface: "utun3")
+        let otherPeers = HappPin(serverID: "A", processID: 2, processBirth: 2,
+                                 peers: [first, second], tunnelInterface: "utun3")
+        let restarted = HappPin(serverID: "A", processID: 2, processBirth: 3,
+                                 peers: [first], tunnelInterface: "utun3")
+        let rerouted = HappPin(serverID: "A", processID: 2, processBirth: 2,
+                                peers: [first], tunnelInterface: "utun4")
+        XCTAssertTrue(approval.matches(id: id, observed: shown, now: now))
+        for observed in [switched, otherPeers, restarted, rerouted] {
+            XCTAssertFalse(approval.matches(id: id, observed: observed, now: now))
+        }
+        XCTAssertFalse(approval.matches(id: UUID(), observed: shown, now: now))
+        XCTAssertFalse(approval.matches(id: id, observed: shown, now: approval.expiresAt))
+    }
+
+    func testManualApprovalWaitsForPreviousCoreAndSupportsNewPeersOfSameServer() throws {
+        let now = Date()
+        let first = Peer(host: "192.0.2.1", port: 443)
+        let second = Peer(host: "192.0.2.2", port: 443)
+        let original = HappPin(serverID: "original", processID: 1, processBirth: 1,
+                               peers: [first], tunnelInterface: "utun3")
+        let oldCore = HappPin(serverID: "new", processID: 1, processBirth: 1,
+                              peers: [first], tunnelInterface: "utun3")
+        let newPeers = HappPin(serverID: "original", processID: 1, processBirth: 1,
+                               peers: [first, second], tunnelInterface: "utun3")
+        XCTAssertNil(PendingHappApproval(observed: oldCore, approved: original, now: now))
+        XCTAssertNil(PendingHappApproval(observed: original, approved: original, now: now))
+        let approval = try XCTUnwrap(PendingHappApproval(observed: newPeers, approved: original, now: now))
+        XCTAssertFalse(approval.candidate.serverChanged)
+        XCTAssertEqual(approval.candidate.peerCount, 2)
+        XCTAssertTrue(approval.matches(id: approval.candidate.id, observed: newPeers, now: now))
+    }
+
     func testPFOperationLockExcludesAnotherOpenAndReleasesOnFailure() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

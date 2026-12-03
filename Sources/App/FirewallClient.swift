@@ -33,7 +33,7 @@ final class FirewallClient {
         connection = nil
         previous?.invalidate()
     }
-    func call(_ action: String, country: String? = nil) async throws -> FirewallStatus {
+    func call(_ action: String, country: String? = nil, candidateID: UUID? = nil) async throws -> FirewallStatus {
         connect()
         guard let connection else { throw FirewallCommandNotSent(message: "Фоновая служба недоступна") }
         let data: Data = try await withCheckedThrowingContinuation { continuation in
@@ -57,6 +57,12 @@ final class FirewallClient {
             case "check-network": proxy.checkNetwork(reply: reply)
             case "diagnostics": proxy.diagnostics(reply: reply)
             case "enable": proxy.enable(reply: reply)
+            case "approve-happ-server":
+                guard let candidateID else {
+                    once.finish(.failure(FirewallCommandNotSent(message: "Выберите кандидата HAPP")))
+                    return
+                }
+                proxy.approveHappServer(candidateID.uuidString, reply: reply)
             case "test-health-expiry": proxy.testHealthExpiry(reply: reply)
             case "test-health-failure": proxy.testHealthFailure(reply: reply)
             case "trial-45": proxy.trial45(reply: reply)

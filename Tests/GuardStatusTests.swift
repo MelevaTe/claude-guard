@@ -2,6 +2,13 @@ import XCTest
 @testable import GuardCore
 
 final class GuardStatusTests: XCTestCase {
+    func testOlderHelperStatusDecodesWithoutApprovalCandidate() throws {
+        let data = Data(#"{"mode":"locked","enabled":true,"reason":"Changed","rulesVerified":true,"needsServerApproval":true,"helperRevision":16}"#.utf8)
+        let status = try JSONDecoder().decode(FirewallStatus.self, from: data)
+        XCTAssertEqual(status.needsServerApproval, true)
+        XCTAssertNil(status.serverApproval)
+    }
+
     @MainActor
     func testLostMutationReplyUsesFreshStatusWithoutSendingAgain() async throws {
         let now = Date()
