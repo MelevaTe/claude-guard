@@ -16,6 +16,7 @@ struct CountryEvidence {
     let country: String?
     let ip: String?
     let failure: String?
+    var proxyConnectionFailed = false
 
     static func decode(provider: String, status: Int, data: Data, trace: Bool = false) -> CountryEvidence {
         guard status == 200 else {
@@ -43,9 +44,11 @@ enum CountryCheckFailure: LocalizedError {
     case unexpectedCountry(String)
     case unavailable(String)
     case noEvidence(String)
+    case proxyUnavailable(String)
     var errorDescription: String? {
         switch self {
-        case .unexpectedCountry(let reason), .unavailable(let reason), .noEvidence(let reason): return reason
+        case .unexpectedCountry(let reason), .unavailable(let reason), .noEvidence(let reason),
+             .proxyUnavailable(let reason): return reason
         }
     }
 }
@@ -59,6 +62,10 @@ enum CountryConsensus {
         let confirmed = evidence.filter { $0.country == expected && $0.failure == nil && $0.ip != nil }
         guard Set(confirmed.map(\.provider)).count >= 2, let ip = confirmed.first?.ip else {
             let details = evidence.map { "\($0.provider): \($0.failure ?? $0.country ?? "нет ответа")" }.joined(separator: "; ")
+            if Set(evidence.map(\.provider)).count >= 2,
+               evidence.allSatisfy({ $0.country == nil && $0.proxyConnectionFailed }) {
+                throw CountryCheckFailure.proxyUnavailable(details)
+            }
             if evidence.allSatisfy({ $0.country == nil }) { throw CountryCheckFailure.noEvidence(details) }
             throw CountryCheckFailure.unavailable(details)
         }
