@@ -201,7 +201,9 @@ actor FirewallEngine {
             journal.record("enable_failed", error.localizedDescription)
             if mutated { countryFailure(error) } else {
                 failed(error)
-                if error is CountryCheckFailure {
+                if case CountryCheckFailure.proxyUnavailable = error {
+                    setRecoveryIssue(.happUnavailable, detail: error.localizedDescription)
+                } else if error is CountryCheckFailure {
                     setRecoveryIssue(.countryUnconfirmed, detail: error.localizedDescription)
                 } else if (try? capture(permitNoConnections: true)) == nil {
                     setRecoveryIssue(hasDefaultNetwork() ? .happUnavailable : .networkUnavailable, detail: error.localizedDescription)
@@ -428,18 +430,24 @@ actor FirewallEngine {
         } catch {
             guard revision == current, stored.enabled else { return }
             countryFailure(error)
-            if case CountryCheckFailure.noEvidence = error { tryReconnectHapp(pin) }
+            if case CountryCheckFailure.proxyUnavailable = error {
+                tryReconnectHapp(pin, proxyFailed: true)
+            } else if case CountryCheckFailure.noEvidence = error {
+                tryReconnectHapp(pin)
+            }
         }
     }
 
-    private func tryReconnectHapp(_ pin: HappPin, networkReady: Bool = false) {
-        guard reconnectAfterNetworkChange, recoveryWanted, !sleeping, value.mode == .locked,
+    private func tryReconnectHapp(_ pin: HappPin, networkReady: Bool = false, proxyFailed: Bool = false) {
+        guard reconnectAfterNetworkChange || proxyFailed, recoveryWanted, !sleeping, value.mode == .locked,
               Date() >= nextReconnect,
               (try? HappMonitor.selectedServer(home: home)) == pin.serverID,
               networkReady || hasDefaultNetwork() else { return }
         value.activity = .reconnectingHapp
         nextReconnect = Date().addingTimeInterval(15)
-        journal.record("happ_reconnect", "Запрашиваем подключение прежнего сервера после возврата сети")
+        journal.record("happ_reconnect", proxyFailed
+            ? "Прокси не ответил на геопроверку. Запрашиваем подключение прежнего сервера"
+            : "Запрашиваем подключение прежнего сервера после возврата сети")
         RootInstaller.connectHapp(installation)
     }
 
@@ -569,15 +577,19 @@ actor FirewallEngine {
             return
         }
         var issue = FirewallRecoveryIssue.countryUnconfirmed
-        if case CountryCheckFailure.noEvidence = error {
+        if case CountryCheckFailure.proxyUnavailable = error {
+            issue = hasDefaultNetwork() ? .happUnavailable : .networkUnavailable
+        } else if case CountryCheckFailure.noEvidence = error {
             if !hasDefaultNetwork() {
                 issue = .networkUnavailable
             } else if (try? HappMonitor.command("/usr/bin/nc", ["-z", "-G", "1", "127.0.0.1", String(GuardConstants.happPort)])) == nil {
                 issue = .happUnavailable
             }
         }
-        lock("Проверка страны временно не прошла. Повторяем автоматически…",
-             automatic: true, activity: .retryingCountry)
+        let activity: FirewallActivity = issue == .happUnavailable ? .waitingForHapp
+            : issue == .networkUnavailable ? .waitingForNetwork : .retryingCountry
+        let reason = issue == .countryUnconfirmed ? "Проверка страны временно не прошла. Повторяем автоматически…" : issue.message
+        lock(reason, automatic: true, activity: activity)
         if previousIssue != issue { journal.record(issue.event, error.localizedDescription) }
         value.recoveryIssue = issue
         nextCountryCheck = Date().addingTimeInterval(HealthTiming.retryDelay(attempt: failures))

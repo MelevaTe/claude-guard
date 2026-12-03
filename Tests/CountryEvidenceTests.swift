@@ -2,6 +2,20 @@ import XCTest
 @testable import GuardCore
 
 final class CountryEvidenceTests: XCTestCase {
+    func testSharedProxyFailureIsDistinctFromMissingCountryEvidence() {
+        let first = CountryEvidence(provider: "first", country: nil, ip: nil, failure: "proxy", proxyConnectionFailed: true)
+        let second = CountryEvidence(provider: "second", country: nil, ip: nil, failure: "proxy", proxyConnectionFailed: true)
+        let timeout = CountryEvidence(provider: "second", country: nil, ip: nil, failure: "timeout")
+        XCTAssertThrowsError(try CountryConsensus.verify([first, second], expected: "DE")) { error in
+            guard case CountryCheckFailure.proxyUnavailable = error else { return XCTFail("Expected shared proxy failure") }
+        }
+        XCTAssertThrowsError(try CountryConsensus.verify([first, timeout], expected: "DE")) { error in
+            guard case CountryCheckFailure.noEvidence = error else { return XCTFail("Expected missing evidence") }
+        }
+        XCTAssertThrowsError(try CountryConsensus.verify([first, trace("US")], expected: "DE")) { error in
+            guard case CountryCheckFailure.unexpectedCountry = error else { return XCTFail("Expected country mismatch") }
+        }
+    }
     func json(_ country: String, status: Int = 200) -> CountryEvidence {
         .decode(provider: "country.is", status: status, data: Data("{\"country\":\"\(country)\",\"ip\":\"203.0.113.4\"}".utf8))
     }

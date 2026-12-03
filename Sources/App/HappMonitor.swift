@@ -114,8 +114,11 @@ enum HappMonitor {
                                           data: data, trace: trace)
         } catch {
             let ns = error as NSError
+            let proxyConnectionFailed = ns.domain == kCFErrorDomainCFNetwork as String
+                && (ns.code == CFNetworkErrors.cfErrorHTTPProxyConnectionFailure.rawValue
+                    || ns.code == CFNetworkErrors.cfErrorHTTPSProxyConnectionFailure.rawValue)
             return CountryEvidence(provider: provider, country: nil, ip: nil,
-                                   failure: "\(ns.domain) \(ns.code)")
+                                   failure: "\(ns.domain) \(ns.code)", proxyConnectionFailed: proxyConnectionFailed)
         }
     }
 }
