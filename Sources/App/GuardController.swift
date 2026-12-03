@@ -86,6 +86,11 @@ final class GuardController: ObservableObject {
             state = .blocked; protectionEnabled = true; activity = .reconnectingHapp
         case "verifying":
             state = .blocked; protectionEnabled = true; activity = .checkingCountry
+        case "approval":
+            state = .blocked; protectionEnabled = true; needsServerApproval = true
+            serverApproval = HappApprovalCandidate(id: UUID(), serverChanged: true, peerCount: 2, serverName: "Пример HAPP")
+        case "unavailable":
+            reportServiceUnavailable()
         default:
             break
         }
@@ -97,8 +102,8 @@ final class GuardController: ObservableObject {
         case .loading: return "Проверяем состояние защиты"
         case .setup: return "Защита выключена"
         case .checking: return "Проверяем соединение"
-        case .blocked: return needsServerApproval ? "Нужно подтвердить сервер HAPP" : "Интернет заблокирован"
-        case .allowed: return "\(CountryCatalog.name(selectedCountry)) · Mac защищён"
+        case .blocked: return "Интернет заблокирован"
+        case .allowed: return "Mac под защитой"
         case .error: return "Защита не подтверждена"
         }
     }
@@ -111,6 +116,15 @@ final class GuardController: ObservableObject {
 
     var canChangeProtection: Bool { state != .loading && !protectionStatusUncertain && !busy && !preview }
 
+    var canSelectCountry: Bool { canChangeProtection && trialDeadline == nil }
+
+    var hasConfirmedExit: Bool { state == .allowed && lastCheck != nil }
+
+    var countryAccessibilityValue: String {
+        let country = CountryCatalog.name(selectedCountry)
+        return hasConfirmedExit ? "Выход подтверждён · \(country)" : "Выбрана страна · \(country)"
+    }
+
     var requiresAttention: Bool {
         state != .loading && (state == .error || needsServerApproval || needsCountryReview || recoveryNeedsAttention
                              || recoveryIssue == .networkPolicyViolation)
@@ -121,7 +135,9 @@ final class GuardController: ObservableObject {
             if trialDeadline != nil { return "Подтверждение сервера доступно после пробного режима." }
             if helperNeedsUpdate { return "Обновите фоновую службу, чтобы подтвердить сервер." }
             if serverApproval == nil { return "Ждём сведения о выбранном сервере HAPP." }
-            return "В HAPP изменился сервер или его адреса. Подтвердите сервер в меню."
+            return serverApproval?.serverChanged == true
+                ? "В HAPP выбран другой сервер. Для доступа нужно подтверждение."
+                : "У сервера HAPP появились новые адреса. Для доступа нужно подтверждение."
         }
         if needsCountryReview { return "Страна выхода не совпадает. Проверьте выбранный сервер в HAPP." }
         if recoveryIssue == .networkPolicyViolation { return detail }
@@ -136,6 +152,28 @@ final class GuardController: ObservableObject {
             }
         }
         return nil
+    }
+
+    var statusText: String {
+        if state == .loading {
+            return detail.isEmpty ? "Запрашиваем данные фоновой службы…" : detail
+        }
+        if state == .error { return detail }
+        if let advice = recoveryAdvice { return advice }
+        switch activity {
+        case .waitingForNetwork: return "Ждём сеть…"
+        case .waitingForHapp: return "Ждём подключения HAPP…"
+        case .reconnectingHapp: return "Запрашиваем подключение HAPP…"
+        case .checkingCountry: return "Проверяем страну выхода…"
+        case .retryingCountry: return "Повторяем проверку страны…"
+        case nil:
+            if let issue = recoveryIssue { return issue.message }
+            if hasConfirmedExit { return countryAccessibilityValue }
+            if state == .setup && detail == "Защита выключена" {
+                return "Включите защиту перед работой с Claude."
+            }
+            return detail
+        }
     }
 
     func prepareForDisplay() {
@@ -205,7 +243,7 @@ final class GuardController: ObservableObject {
     }
 
     func changeCountry(_ code: String) async throws {
-        guard canChangeProtection, trialDeadline == nil else { throw GuardError.unavailable("Дождитесь подтверждения состояния защиты или завершения пробного режима.") }
+        guard canSelectCountry else { throw GuardError.unavailable("Дождитесь подтверждения состояния защиты или завершения пробного режима.") }
         guard code != selectedCountry else { return }
         busy = true
         statusRevision = UUID()
@@ -342,10 +380,12 @@ final class GuardController: ObservableObject {
             }
         }
     }
-    var canApproveHappServer: Bool {
-        protectionEnabled && needsServerApproval && canChangeProtection && !helperNeedsUpdate
+    var showsHappApproval: Bool {
+        state == .blocked && protectionEnabled && needsServerApproval && !helperNeedsUpdate
             && trialDeadline == nil && serverApproval != nil
     }
+
+    var canApproveHappServer: Bool { showsHappApproval && canChangeProtection }
 
     func approveHappServer() {
         guard canApproveHappServer, let candidate = serverApproval else { return }

@@ -8,66 +8,30 @@ struct GuardView: View {
     @ObservedObject var controller: GuardController
     let showDialog: (GuardDialog) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var allowed: Bool { controller.state == .allowed }
-    private var statusColor: Color {
-        switch controller.state {
-        case .allowed: return controller.requiresAttention ? .orange : .green
-        case .blocked, .error: return .orange
-        case .loading, .checking: return .claudeClay
-        case .setup: return .secondary
-        }
-    }
-    private var headline: String {
-        switch controller.state {
-        case .allowed: return "Mac под защитой"
-        case .blocked: return "Интернет заблокирован"
-        default: return controller.title
-        }
-    }
-    private var statusText: String {
-        if controller.state == .loading {
-            return controller.detail.isEmpty ? "Запрашиваем данные фоновой службы…" : controller.detail
-        }
-        if controller.state == .error { return controller.detail }
-        if let advice = controller.recoveryAdvice { return advice }
-        switch controller.activity {
-        case .waitingForNetwork: return "Ждём сеть…"
-        case .waitingForHapp: return "Ждём подключения HAPP…"
-        case .reconnectingHapp: return "Переподключаем HAPP…"
-        case .checkingCountry: return "Проверяем страну выхода…"
-        case .retryingCountry: return "Повторяем проверку страны…"
-        case nil:
-            if let issue = controller.recoveryIssue { return issue.message }
-            if controller.state == .setup && controller.detail == "Защита выключена" {
-                return "Включите защиту перед работой с Claude."
-            }
-            return controller.detail
-        }
-    }
-
     private var isChecking: Bool {
         controller.state == .loading || controller.state == .checking || controller.activity == .checkingCountry
     }
 
     @ViewBuilder private var statusLine: some View {
         Group {
-            if allowed, controller.activity == nil, controller.recoveryIssue == nil, let checkedAt = controller.lastCheck {
+            if controller.hasConfirmedExit, controller.activity == nil, controller.recoveryIssue == nil,
+               let checkedAt = controller.lastCheck {
                 TimelineView(.periodic(from: .now, by: 1)) { timeline in
                     let seconds = max(0, Int(timeline.date.timeIntervalSince(checkedAt)))
                     Text("Выход подтверждён · \(seconds) с назад")
                         .monospacedDigit()
+                        .accessibilityAddTraits(.updatesFrequently)
                 }
             } else {
-                Text(statusText)
+                Text(controller.statusText)
             }
         }
         .font(.system(size: 12.5))
         .foregroundStyle(.secondary)
-        .lineLimit(2)
+        .fixedSize(horizontal: false, vertical: true)
         .multilineTextAlignment(.center)
         .frame(minHeight: 18)
         .help(controller.detail)
-        .accessibilityAddTraits(.updatesFrequently)
     }
 
     var body: some View {
@@ -85,12 +49,17 @@ struct GuardView: View {
                 .padding(.bottom, 16)
 
             VStack(spacing: 9) {
-                Text(headline)
+                Text(controller.title)
                     .font(.system(size: 22, weight: .semibold, design: .rounded))
                     .tracking(-0.5)
                     .multilineTextAlignment(.center)
                 statusLine
-                if controller.helperNeedsUpdate {
+                if controller.showsHappApproval {
+                    Button("Подтвердить сервер HAPP…") { controller.approveHappServer() }
+                        .buttonStyle(.bordered)
+                        .disabled(!controller.canApproveHappServer)
+                }
+                if controller.helperNeedsUpdate && !controller.needsServerApproval {
                     Label("Служба устарела · обновите её в меню", systemImage: "arrow.clockwise")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
@@ -115,18 +84,11 @@ struct GuardView: View {
             }
 
             HStack(spacing: 6) {
-                Circle().fill(statusColor).frame(width: 5, height: 5)
-                Text("HAPP")
-                Text("·").foregroundStyle(.tertiary)
-                Text(CountryCatalog.flag(controller.selectedCountry))
-                    .accessibilityHidden(true)
-                Text(CountryCatalog.name(controller.selectedCountry))
-                    .lineLimit(1)
-                    .help(CountryCatalog.name(controller.selectedCountry))
+                countryPicker
                 Spacer()
-                Text("Весь Mac").foregroundStyle(.tertiary)
+                Text("Весь Mac")
             }
-            .font(.system(size: 10.5, weight: .medium))
+            .font(.system(size: 11, weight: .medium))
             .foregroundStyle(.secondary)
             .padding(.top, 20)
         }
@@ -135,6 +97,29 @@ struct GuardView: View {
         .padding(.bottom, 22)
         .frame(width: 350)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: controller.state)
+    }
+
+    private var countryPicker: some View {
+        Button {
+            showDialog(.country)
+        } label: {
+            HStack(spacing: 5) {
+                Text(controller.hasConfirmedExit ? "Выход" : "Выбрана страна")
+                    .foregroundStyle(.secondary)
+                Text(CountryCatalog.flag(controller.selectedCountry)).accessibilityHidden(true)
+                Text(CountryCatalog.name(controller.selectedCountry))
+                    .lineLimit(1)
+                Image(systemName: "chevron.right").imageScale(.small)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Выбор страны")
+        .accessibilityValue(controller.countryAccessibilityValue)
+        .help(controller.countryAccessibilityValue)
+        .disabled(!controller.canSelectCountry)
     }
 
     private var options: some View {
@@ -166,7 +151,7 @@ struct GuardView: View {
                 Divider()
             }
             Button("Выбор страны…") { showDialog(.country) }
-                .disabled(!controller.canChangeProtection || controller.trialDeadline != nil)
+                .disabled(!controller.canSelectCountry)
             Button("Настройки macOS") {
                 NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
             }

@@ -104,8 +104,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             item?.button?.image = GuardArtwork.menuIcon(next)
         }
         let label = "Claude Guard · " + controller.title
-        item?.button?.toolTip = [label, controller.recoveryAdvice].compactMap { $0 }.joined(separator: "\n")
+        let status = controller.statusText
+        item?.button?.toolTip = status.isEmpty ? label : [label, status].joined(separator: "\n")
         item?.button?.setAccessibilityLabel(label)
+        item?.button?.setAccessibilityHelp(status.isEmpty ? nil : status)
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showPanel()
