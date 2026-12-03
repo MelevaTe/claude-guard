@@ -72,7 +72,8 @@ enum RootCommand {
         process.waitUntilExit(); timer.cancel()
         let output = String(decoding: data, as: UTF8.self)
         guard acceptFailure || process.terminationStatus == 0 else {
-            throw FirewallFailure.command("\(URL(fileURLWithPath: path).lastPathComponent): \(output.trimmingCharacters(in: .whitespacesAndNewlines).suffix(500))")
+            throw FirewallFailure.process(exitCode: process.terminationStatus,
+                message: "\(URL(fileURLWithPath: path).lastPathComponent): \(output.trimmingCharacters(in: .whitespacesAndNewlines).suffix(500))")
         }
         return output.components(separatedBy: .newlines).filter {
             !$0.hasPrefix("No ALTQ support") && !$0.hasPrefix("ALTQ related functions disabled")

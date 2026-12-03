@@ -134,11 +134,13 @@ enum FirewallFailure: LocalizedError {
     case invalidPin
     case unknownRootRules
     case command(String)
+    case process(exitCode: Int32, message: String)
     var errorDescription: String? {
         switch self {
         case .invalidPin: return "Не удалось безопасно закрепить сервер HAPP"
         case .unknownRootRules: return "Обнаружены нестандартные правила firewall. Автоматическая настройка остановлена"
         case let .command(message): return message
+        case let .process(_, message): return message
         }
     }
 }
@@ -152,7 +154,7 @@ enum FirewallActivity: String, Codable {
 }
 
 enum FirewallRecoveryIssue: String, Codable {
-    case networkUnavailable, happUnavailable, countryUnconfirmed, systemRequestFailed
+    case networkUnavailable, happUnavailable, countryUnconfirmed, systemRequestFailed, networkPolicyViolation
 
     var message: String {
         switch self {
@@ -160,6 +162,7 @@ enum FirewallRecoveryIssue: String, Codable {
         case .happUnavailable: return "Сеть есть, HAPP не отвечает"
         case .countryUnconfirmed: return "Туннель HAPP есть, страна не подтверждена"
         case .systemRequestFailed: return "Страна подтверждена, системная проверка не прошла"
+        case .networkPolicyViolation: return "Сетевая проверка обнаружила нарушение. Доступ заблокирован."
         }
     }
 
@@ -203,8 +206,27 @@ struct GuardNotice: Codable, Equatable {
 }
 
 
+enum NetworkCheckOutcome: String, Codable, Sendable {
+    case confirmed, violation, timedOut, unavailable, notApplicable, inconclusive
+}
+
 struct NetworkCheck: Codable, Sendable {
     let title: String
     let result: String
-    var passed: Bool? = nil
+    var outcome: NetworkCheckOutcome? = nil
+
+    static func systemExit(country: String?, expected: String) -> NetworkCheck {
+        let title = "Системный выход"
+        guard let country else {
+            return NetworkCheck(title: title, result: "Ответ не подтвердил страну", outcome: .inconclusive)
+        }
+        if country == expected {
+            return NetworkCheck(title: title, result: "Подтверждено · \(CountryCatalog.name(country))", outcome: .confirmed)
+        }
+        return NetworkCheck(title: title, result: "Обнаружена страна \(CountryCatalog.name(country))", outcome: .violation)
+    }
+
+    static func violation(in results: [NetworkCheck]) -> NetworkCheck? {
+        results.first { $0.outcome == .violation }
+    }
 }
