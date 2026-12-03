@@ -5,6 +5,13 @@ enum RootDisk {
     static let directory = URL(fileURLWithPath: FirewallConstants.dataPath)
     static let stateURL = directory.appendingPathComponent("firewall-state.json")
     static let installationURL = directory.appendingPathComponent("installation.json")
+    // Keep this inode across uninstall so old watchdogs and newly started helpers
+    // always coordinate on the same lock.
+    private static let operationLock = URL(fileURLWithPath: "/private/var/run/com.melevate.ClaudeGuard.pf.lock")
+
+    static func withPFOperation<T>(_ operation: () throws -> T) throws -> T {
+        try PFOperationLock.withLock(at: operationLock, operation)
+    }
 
     static func write(_ data: Data, to destination: URL, mode: Int = 0o600) throws {
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -42,6 +49,11 @@ struct PersistentFirewall: Codable {
     var bootID: String?
     var trialID: UUID?
     var trialDeadline: Date?
+    var disableID: UUID? = nil
+
+    func isExpiredTrial(_ id: UUID, now: Date = Date()) -> Bool {
+        enabled && trialID == id && (trialDeadline.map { $0 <= now } ?? false)
+    }
 }
 
 enum RootCommand {

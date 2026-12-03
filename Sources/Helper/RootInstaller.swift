@@ -65,14 +65,16 @@ enum RootInstaller {
     }
 
     static func uninstall() throws {
-        var state = (try? RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL)) ?? PersistentFirewall()
-        if state.enabled || ((try? String(contentsOfFile: "/etc/pf.conf", encoding: .utf8))?.contains(FirewallRules.begin) == true) {
-            try PFController().disable(state: &state)
-        }
-        _ = try RootCommand.run("/bin/launchctl", ["bootout", "system/" + FirewallConstants.service], acceptFailure: true)
-        for path in [FirewallConstants.launchPlist, FirewallConstants.helperPath, FirewallConstants.dataPath,
-                     "/etc/pf.anchors/" + FirewallRules.anchor] {
-            if FileManager.default.fileExists(atPath: path) { try FileManager.default.removeItem(atPath: path) }
+        try RootDisk.withPFOperation {
+            var state = (try? RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL)) ?? PersistentFirewall()
+            if state.enabled || ((try? String(contentsOfFile: "/etc/pf.conf", encoding: .utf8))?.contains(FirewallRules.begin) == true) {
+                try PFController().disable(state: &state)
+            }
+            _ = try RootCommand.run("/bin/launchctl", ["bootout", "system/" + FirewallConstants.service], acceptFailure: true)
+            for path in [FirewallConstants.launchPlist, FirewallConstants.helperPath, FirewallConstants.dataPath,
+                         "/etc/pf.anchors/" + FirewallRules.anchor] {
+                if FileManager.default.fileExists(atPath: path) { try FileManager.default.removeItem(atPath: path) }
+            }
         }
     }
 }

@@ -1,6 +1,22 @@
 import Foundation
 import Darwin
 
+enum PFOperationLock {
+    static func withLock<T>(at url: URL, _ operation: () throws -> T) throws -> T {
+        let fd = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        var metadata = stat()
+        guard fstat(fd, &metadata) == 0, metadata.st_uid == geteuid(),
+              metadata.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.EPERM) }
+        while flock(fd, LOCK_EX) != 0 {
+            if errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+        // Closing the descriptor releases the lock, including on process exit.
+        return try operation()
+    }
+}
+
 enum FirewallRules {
     static let anchor = "com.melevate.ClaudeGuard"
     static let begin = "# BEGIN ClaudeGuard"
