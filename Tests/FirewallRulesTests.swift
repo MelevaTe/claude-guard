@@ -1,7 +1,43 @@
 import XCTest
+import Darwin
 @testable import GuardCore
 
 final class FirewallRulesTests: XCTestCase {
+    func testPFOperationLockExcludesAnotherOpenAndReleasesOnFailure() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("pf.lock")
+        XCTAssertThrowsError(try PFOperationLock.withLock(at: url) {
+            let other = open(url.path, O_RDWR | O_CLOEXEC)
+            XCTAssertGreaterThanOrEqual(other, 0)
+            guard other >= 0 else { throw POSIXError(.EIO) }
+            defer { close(other) }
+            let result = flock(other, LOCK_EX | LOCK_NB)
+            let lockError = errno
+            XCTAssertEqual(result, -1)
+            XCTAssertEqual(lockError, EWOULDBLOCK)
+            throw POSIXError(.EIO)
+        })
+        let reopened = open(url.path, O_RDWR | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(reopened, 0)
+        guard reopened >= 0 else { throw POSIXError(.EIO) }
+        defer { close(reopened) }
+        XCTAssertEqual(flock(reopened, LOCK_EX | LOCK_NB), 0)
+    }
+
+    func testPFOperationLockRefusesSymbolicLink() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = directory.appendingPathComponent("target")
+        try Data().write(to: target)
+        let url = directory.appendingPathComponent("pf.lock")
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: target)
+        XCTAssertThrowsError(try PFOperationLock.withLock(at: url) {
+            XCTFail("Must not lock through a symbolic link")
+        })
+    }
     let original = """
     # macOS default
     scrub-anchor "com.apple/*"

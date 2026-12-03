@@ -44,24 +44,35 @@ struct HelperMain {
             connection.remoteObjectInterface = NSXPCInterface(with: FirewallControl.self)
             connection.resume()
             (connection.remoteObjectProxyWithErrorHandler { _ in } as? FirewallControl)?.expireTrial(trial.uuidString) { _ in done.signal() }
-            let replied = done.wait(timeout: .now() + 4) == .success
+            _ = done.wait(timeout: .now() + 4)
             connection.invalidate()
-            if !replied, var state = try? RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL),
-               state.trialID == trial, let deadline = state.trialDeadline, deadline <= Date() {
+            let recovered = try RootDisk.withPFOperation {
+                guard var state = try? RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL),
+                      state.isExpiredTrial(trial) else { return false }
                 try PFController().disable(state: &state)
                 GuardJournal().record("trial_ended", "Независимый таймер снял правила Claude Guard")
+                return true
+            }
+            if recovered {
                 if let installation = try? RootDisk.load(HelperInstallation.self, from: RootDisk.installationURL) {
                     RootInstaller.ensureHappConnected(installation)
                 }
             }
             return
         }
+        if arguments.contains("--disable") {
+            try RootDisk.withPFOperation {
+                _ = try RootDisk.load(HelperInstallation.self, from: RootDisk.installationURL)
+                var state = (try? RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL)) ?? PersistentFirewall()
+                try PFController().disable(state: &state)
+                GuardJournal().record("disabled", "Правила Claude Guard сняты аварийной командой")
+            }
+            let status = FirewallStatus(mode: .off, enabled: false, reason: "Защита выключена", rulesVerified: false)
+            print(String(decoding: try JSONEncoder().encode(status), as: UTF8.self))
+            return
+        }
         let installation = try RootDisk.load(HelperInstallation.self, from: RootDisk.installationURL)
         let engine = FirewallEngine(installation: installation)
-        if arguments.contains("--disable") {
-            Task { print(String(decoding: await engine.disable(), as: UTF8.self)); exit(0) }
-            dispatchMain()
-        }
         let service = FirewallService(installation: installation, engine: engine)
         let listener = NSXPCListener(machServiceName: FirewallConstants.service)
         listener.delegate = service

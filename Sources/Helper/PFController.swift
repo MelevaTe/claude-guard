@@ -124,7 +124,7 @@ final class PFController {
             && !restored.split(whereSeparator: \.isNewline).contains {
                 $0.trimmingCharacters(in: .whitespaces).hasPrefix("set state-policy")
             }
-        let disabled = PersistentFirewall(selectedCountry: state.selectedCountry)
+        let disabled = PersistentFirewall(selectedCountry: state.selectedCountry, disableID: UUID())
         if changesLive || changesBoot {
             // Separate scratch paths avoid overwriting candidates from another process.
             let scratch = RootDisk.directory.appendingPathComponent("pf-removal-" + UUID().uuidString)

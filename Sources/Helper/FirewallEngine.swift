@@ -55,7 +55,7 @@ actor FirewallEngine {
                 _ = expireTrial(trial)
                 return
             }
-            try firewall.installLocked(pin: pin, state: &stored)
+            guard try withPFMutation({ try firewall.installLocked(pin: pin, state: &stored) }) else { return }
             recoveryWanted = true
             reconnectAfterNetworkChange = true
             nextReconnect = Date().addingTimeInterval(3)
@@ -72,6 +72,7 @@ actor FirewallEngine {
         return (try? JSONEncoder().encode(snapshot)) ?? Data()
     }
     func status() -> Data {
+        _ = reconcileExternalDisable()
         var snapshot = value
         snapshot.enabled = stored.enabled
         snapshot.selectedCountry = selectedCountry
@@ -88,6 +89,7 @@ actor FirewallEngine {
     }
 
     func selectCountry(_ code: String) -> Data {
+        _ = reconcileExternalDisable()
         guard !stateUnreadable else { return status() }
         guard stored.trialID == nil, CountryCatalog.codes.contains(code), selectedCountry != code else { return status() }
         revision = UUID()
@@ -100,8 +102,10 @@ actor FirewallEngine {
         var updated = stored
         updated.selectedCountry = code
         do {
-            try RootDisk.save(updated, to: RootDisk.stateURL)
-            stored = updated
+            guard try withPFMutation({
+                try RootDisk.save(updated, to: RootDisk.stateURL)
+                stored = updated
+            }) else { return status() }
             journal.record("country_selected", code)
             nextCountryCheck = .distantPast
         } catch {
@@ -131,6 +135,7 @@ actor FirewallEngine {
     }
 
     func enable(trial: Bool = false, trialSeconds: TimeInterval = 20) async -> Data {
+        _ = reconcileExternalDisable()
         guard !stateUnreadable else { return status() }
         guard !sleeping, !probeInProgress, stored.trialID == nil, !trial || !stored.enabled else { return status() }
         probeInProgress = true
@@ -160,15 +165,17 @@ actor FirewallEngine {
             let approved = HappPin(serverID: after.serverID, processID: after.processID, processBirth: after.processBirth,
                                    peers: before.peers.union(after.peers), tunnelInterface: after.tunnelInterface)
             try FirewallRules.validate(approved)
-            stored.enabled = true; stored.pin = approved
-            recoveryWanted = true
-            if trial {
-                stored.trialID = UUID(); stored.trialDeadline = Date().addingTimeInterval(min(45, max(10, trialSeconds)))
-            } else { stored.trialID = nil; stored.trialDeadline = nil }
-            if let trialID = stored.trialID { try launchRecovery(trialID, seconds: min(45, max(10, trialSeconds))) }
-            try RootDisk.save(stored, to: RootDisk.stateURL)
-            mutated = true
-            try firewall.installLocked(pin: approved, state: &stored)
+            guard try withPFMutation({
+                stored.enabled = true; stored.pin = approved
+                recoveryWanted = true
+                if trial {
+                    stored.trialID = UUID(); stored.trialDeadline = Date().addingTimeInterval(min(45, max(10, trialSeconds)))
+                } else { stored.trialID = nil; stored.trialDeadline = nil }
+                if let trialID = stored.trialID { try launchRecovery(trialID, seconds: min(45, max(10, trialSeconds))) }
+                try RootDisk.save(stored, to: RootDisk.stateURL)
+                mutated = true
+                try firewall.installLocked(pin: approved, state: &stored)
+            }) else { return status() }
             if trial { journal.record("trial_started", "Таймер запущен, прямой выход заблокирован") }
             value.mode = .locked
             value.enabled = true
@@ -261,29 +268,68 @@ actor FirewallEngine {
     }
 
     func expireTrial(_ trial: UUID?) -> Data {
-        guard let trial, trial == stored.trialID, let deadline = stored.trialDeadline, deadline <= Date() else { return status() }
-        let result = disable()
-        RootInstaller.ensureHappConnected(installation)
+        guard let trial, stored.isExpiredTrial(trial) else { return status() }
+        let result = disable(expiredTrial: trial)
+        if !stored.enabled { RootInstaller.ensureHappConnected(installation) }
         return result
     }
 
-    func disable() -> Data {
-        revision = UUID(); recoveryWanted = false; expiryTask?.cancel()
-        reconnectAfterNetworkChange = false
-        nextReconnect = .distantPast
+    func disable(expiredTrial: UUID? = nil) -> Data {
         do {
-            let wasTrial = stored.trialID != nil
-            try firewall.disable(state: &stored)
-            stateUnreadable = false
-            value = FirewallStatus(mode: .off, enabled: false, reason: "Защита выключена", rulesVerified: false)
-            journal.record(wasTrial ? "trial_ended" : "disabled", "Правила Claude Guard сняты")
+            try RootDisk.withPFOperation {
+                guard FileManager.default.fileExists(atPath: RootDisk.installationURL.path) else {
+                    throw FirewallFailure.command("Фоновая служба удалена")
+                }
+                if reconcileExternalDisable() { return }
+                if let expiredTrial {
+                    let disk = try RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL)
+                    guard disk.isExpiredTrial(expiredTrial) else { return }
+                }
+                cancelRecovery()
+                let wasTrial = stored.trialID != nil
+                try firewall.disable(state: &stored)
+                markDisabled()
+                journal.record(wasTrial ? "trial_ended" : "disabled", "Правила Claude Guard сняты")
+            }
         } catch { failed(error) }
         return status()
     }
 
+    private func markDisabled() {
+        cancelRecovery()
+        stateUnreadable = false
+        value = FirewallStatus(mode: .off, enabled: false, reason: "Защита выключена", rulesVerified: false)
+    }
+
+    private func cancelRecovery() {
+        revision = UUID(); recoveryWanted = false; expiryTask?.cancel()
+        reconnectAfterNetworkChange = false
+        nextReconnect = .distantPast
+    }
+
+    @discardableResult
+    private func reconcileExternalDisable() -> Bool {
+        guard let disk = try? RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL),
+              !disk.enabled, stored.enabled || disk.disableID != stored.disableID else { return false }
+        stored = disk
+        markDisabled()
+        return true
+    }
+
+    private func withPFMutation(_ operation: () throws -> Void) throws -> Bool {
+        try RootDisk.withPFOperation {
+            guard FileManager.default.fileExists(atPath: RootDisk.installationURL.path) else {
+                throw FirewallFailure.command("Фоновая служба удалена")
+            }
+            guard !reconcileExternalDisable() else { return false }
+            try operation()
+            return true
+        }
+    }
+
     func tick() async {
         guard !stateUnreadable, stored.enabled, !sleeping else { return }
-        if let disk = try? RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL), !disk.enabled { _ = disable(); return }
+        if reconcileExternalDisable() { return }
         // The independent watchdog also checks the trial ID before rolling back.
         if let trial = stored.trialID, let deadline = stored.trialDeadline, deadline <= Date() {
             _ = expireTrial(trial); return
@@ -298,7 +344,7 @@ actor FirewallEngine {
             journal.record("firewall_changed", error.localizedDescription)
             do {
                 revision = UUID()
-                try firewall.installLocked(pin: pin, state: &stored)
+                guard try withPFMutation({ try firewall.installLocked(pin: pin, state: &stored) }) else { return }
                 value = FirewallStatus(mode: .locked, enabled: true, reason: "Firewall восстановлен. Повторная проверка HAPP…",
                                        rulesVerified: true, activity: .waitingForHapp)
                 nextCountryCheck = Date()
@@ -356,8 +402,6 @@ actor FirewallEngine {
                 return
             }
             if value.mode != .allowed {
-                stored.pin = candidate
-                try RootDisk.save(stored, to: RootDisk.stateURL)
                 try allow(candidate, restored: true)
             } else {
                 let retrySystem = value.recoveryIssue == .systemRequestFailed
@@ -418,7 +462,16 @@ actor FirewallEngine {
     }
 
     private func allow(_ pin: HappPin, restored: Bool) throws {
-        try firewall.setAccess(pin: pin, allowed: true)
+        guard try withPFMutation({
+            if let trial = stored.trialID, stored.isExpiredTrial(trial) {
+                throw FirewallFailure.command("Время пробного режима истекло")
+            }
+            if stored.pin != pin {
+                stored.pin = pin
+                try RootDisk.save(stored, to: RootDisk.stateURL)
+            }
+            try firewall.setAccess(pin: pin, allowed: true)
+        }) else { return }
         failures = 0
         recoveryWanted = true
         reconnectAfterNetworkChange = false
@@ -516,13 +569,16 @@ actor FirewallEngine {
         nextCountryCheck = Date().addingTimeInterval(2)
         guard stored.enabled, let pin = stored.pin else { return }
         do {
-            if value.mode != .locked { try firewall.setAccess(pin: pin, allowed: false) }
+            guard try withPFMutation({
+                if value.mode != .locked { try firewall.setAccess(pin: pin, allowed: false) }
+            }) else { return }
             if value.mode != .locked || value.reason != reason { journal.record("locked", reason) }
             value = FirewallStatus(mode: .locked, enabled: true, reason: reason, rulesVerified: true, activity: activity)
         } catch { failed(error) }
     }
     private func failed(_ error: Error) {
-        if stored.enabled, let pin = stored.pin { try? firewall.setAccess(pin: pin, allowed: false) }
+        if stored.enabled, let pin = stored.pin,
+           (try? withPFMutation({ try firewall.setAccess(pin: pin, allowed: false) })) == false { return }
         value = FirewallStatus(mode: .error, enabled: stored.enabled, reason: error.localizedDescription, rulesVerified: false)
         journal.record("error", error.localizedDescription)
     }
