@@ -5,6 +5,7 @@ actor FirewallEngine {
     private let firewall = PFController()
     private let journal = GuardJournal()
     private var stored: PersistentFirewall
+    private var stateUnreadable = false
     private var value = FirewallStatus(mode: .off, enabled: false, reason: "Защита выключена", rulesVerified: false)
     private var revision = UUID()
     private var probeInProgress = false
@@ -25,10 +26,28 @@ actor FirewallEngine {
 
     init(installation: HelperInstallation) {
         self.installation = installation
-        stored = (try? RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL)) ?? PersistentFirewall()
+        do {
+            stored = try RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL)
+            stateUnreadable = stored.enabled && stored.pin == nil
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            stored = PersistentFirewall()
+            // A new installation may legitimately have no saved state.
+            let config = try? String(contentsOfFile: "/etc/pf.conf", encoding: .utf8)
+            stateUnreadable = config.map { $0.contains(FirewallRules.begin) } ?? true
+        } catch {
+            stored = PersistentFirewall()
+            stateUnreadable = true
+        }
     }
 
     func bootstrap() {
+        if stateUnreadable {
+            value = FirewallStatus(mode: .error, enabled: stored.enabled,
+                                   reason: "Не удалось прочитать состояние защиты. Проверьте диагностику.",
+                                   rulesVerified: false)
+            journal.record("error", value.reason)
+            return
+        }
         guard stored.enabled, let pin = stored.pin else { return }
         do {
             if let trial = stored.trialID, let deadline = stored.trialDeadline, deadline <= Date() {
@@ -62,6 +81,7 @@ actor FirewallEngine {
     }
 
     func selectCountry(_ code: String) -> Data {
+        guard !stateUnreadable else { return status() }
         guard stored.trialID == nil, CountryCatalog.codes.contains(code), selectedCountry != code else { return status() }
         revision = UUID()
         if stored.enabled {
@@ -104,6 +124,7 @@ actor FirewallEngine {
     }
 
     func enable(trial: Bool = false, trialSeconds: TimeInterval = 20) async -> Data {
+        guard !stateUnreadable else { return status() }
         guard !sleeping, !probeInProgress, stored.trialID == nil, !trial || !stored.enabled else { return status() }
         probeInProgress = true
         defer { probeInProgress = false }
@@ -242,6 +263,7 @@ actor FirewallEngine {
         do {
             let wasTrial = stored.trialID != nil
             try firewall.disable(state: &stored)
+            stateUnreadable = false
             value = FirewallStatus(mode: .off, enabled: false, reason: "Защита выключена", rulesVerified: false)
             journal.record(wasTrial ? "trial_ended" : "disabled", "Правила Claude Guard сняты")
         } catch { failed(error) }
@@ -249,7 +271,7 @@ actor FirewallEngine {
     }
 
     func tick() async {
-        guard stored.enabled, !sleeping else { return }
+        guard !stateUnreadable, stored.enabled, !sleeping else { return }
         if let disk = try? RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL), !disk.enabled { _ = disable(); return }
         // The independent watchdog also checks the trial ID before rolling back.
         if let trial = stored.trialID, let deadline = stored.trialDeadline, deadline <= Date() {
