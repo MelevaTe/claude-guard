@@ -2,6 +2,23 @@ import XCTest
 @testable import GuardCore
 
 final class GuardStatusTests: XCTestCase {
+    func testProtectionRequiresActiveIntentVerifiedRulesAndFreshCountry() {
+        let now = Date(timeIntervalSinceReferenceDate: 100)
+        var status = FirewallStatus(mode: .allowed, enabled: true, reason: "", country: "DE",
+                                    checkedAt: now.addingTimeInterval(-59), rulesVerified: true)
+        XCTAssertNil(status.confirmationIssue(expectedCountry: "DE", now: now))
+        XCTAssertNotNil(status.confirmationIssue(expectedCountry: "NL", now: now))
+        XCTAssertNotNil(status.confirmationIssue(expectedCountry: "DE", now: now.addingTimeInterval(1)))
+        XCTAssertNotNil(status.confirmationIssue(expectedCountry: "DE", now: now.addingTimeInterval(-60)))
+        status.mode = .locked
+        XCTAssertNil(status.confirmationIssue(expectedCountry: "DE", now: now.addingTimeInterval(1)))
+        status.rulesVerified = false
+        XCTAssertNotNil(status.confirmationIssue(expectedCountry: "DE", now: now))
+        status.rulesVerified = true
+        status.enabled = false
+        XCTAssertNotNil(status.confirmationIssue(expectedCountry: "DE", now: now))
+    }
+
     func testWiFiRecoveryCombinesEventsAndKeepsItsDuration() throws {
         func event(_ second: Double, _ name: String, _ detail: String = "") -> GuardEvent {
             GuardEvent(date: Date(timeIntervalSinceReferenceDate: second), event: name, detail: detail)

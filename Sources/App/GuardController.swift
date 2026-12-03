@@ -34,6 +34,7 @@ final class GuardController: ObservableObject {
     private var noticeTask: Task<Void, Never>?
     private var startingTrial = false
     private var lastStatus: Date?
+    private var confirmationExpiry: Task<Void, Never>?
 
     init() {
         if preview {
@@ -142,7 +143,12 @@ final class GuardController: ObservableObject {
         }
         if !installed { installed = true }
         if protectionEnabled != status.enabled { protectionEnabled = status.enabled }
-        if detail != status.reason { detail = status.reason }
+        confirmationExpiry?.cancel()
+        confirmationExpiry = nil
+        let now = Date()
+        let issue = status.confirmationIssue(expectedCountry: target, now: now)
+        let reason = issue ?? status.reason
+        if detail != reason { detail = reason }
         if activity != status.activity { activity = status.activity }
         if recoveryIssue != status.recoveryIssue { recoveryIssue = status.recoveryIssue }
         if trialDeadline != status.trialDeadline { trialDeadline = status.trialDeadline }
@@ -157,7 +163,7 @@ final class GuardController: ObservableObject {
         if needsServerApproval != approval { needsServerApproval = approval }
         let countryReview = status.needsCountryReview == true
         if needsCountryReview != countryReview { needsCountryReview = countryReview }
-        let check = status.enabled ? (status.checkedAt ?? lastCheck) : nil
+        let check = status.mode == .allowed && issue == nil ? status.checkedAt : nil
         if lastCheck != check { lastCheck = check }
 
         let next: State
@@ -165,9 +171,20 @@ final class GuardController: ObservableObject {
         case .off: next = .setup
         case .checking: next = .checking
         case .allowed:
-            let current = (status.checkedAt?.timeIntervalSinceNow ?? -100) > -HealthTiming.staleAfter
-            next = status.rulesVerified && status.country == target && current ? .allowed : .error
-        case .locked: next = status.rulesVerified ? .blocked : .error
+            next = issue == nil ? .allowed : .error
+            if let check {
+                let remaining = HealthTiming.staleAfter - now.timeIntervalSince(check)
+                confirmationExpiry = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+                    guard !Task.isCancelled, let self, self.state == .allowed else { return }
+                    self.detail = "Подтверждение страны выхода истекло"
+                    self.activity = nil
+                    self.lastCheck = nil
+                    self.state = .error
+                    self.updateAlerts()
+                }
+            }
+        case .locked: next = issue == nil ? .blocked : .error
         case .error: next = .error
         }
         if state != next { state = next }
@@ -196,6 +213,9 @@ final class GuardController: ObservableObject {
     }
 
     private func reportServiceUnavailable() {
+        confirmationExpiry?.cancel()
+        confirmationExpiry = nil
+        lastCheck = nil
         state = .error
         activity = nil
         recoveryIssue = nil
