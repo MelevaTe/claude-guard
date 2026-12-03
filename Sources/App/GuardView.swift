@@ -26,6 +26,7 @@ struct GuardView: View {
     }
     private var statusText: String {
         if controller.state == .loading { return "Запрашиваем данные фоновой службы…" }
+        if controller.state == .error { return controller.detail }
         if let advice = controller.recoveryAdvice { return advice }
         switch controller.activity {
         case .waitingForNetwork: return "Ждём сеть…"

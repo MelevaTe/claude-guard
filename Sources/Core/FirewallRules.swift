@@ -145,6 +145,18 @@ struct FirewallStatus: Codable {
     var helperRevision: Int? = nil
     var recentIncidents: [GuardIncident]? = nil
     var needsCountryReview: Bool? = nil
+
+    func confirmationIssue(expectedCountry: String, now: Date) -> String? {
+        guard mode == .allowed || mode == .locked else { return nil }
+        guard enabled, rulesVerified else { return "Не удалось подтвердить правила защиты" }
+        guard mode == .allowed else { return nil }
+        guard country == expectedCountry else { return "Выбранная страна выхода не подтверждена" }
+        guard HealthTiming.mayKeepVerifiedSession(checkedAt: checkedAt, now: now,
+                                                  sameSession: true, allowed: true) else {
+            return "Подтверждение страны выхода истекло или недоступно"
+        }
+        return nil
+    }
 }
 
 struct GuardNotice: Codable, Equatable {

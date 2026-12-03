@@ -27,8 +27,9 @@ actor FirewallEngine {
     init(installation: HelperInstallation) {
         self.installation = installation
         do {
-            stored = try RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL)
-            stateUnreadable = stored.enabled && stored.pin == nil
+            let saved = try RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL)
+            stored = saved
+            stateUnreadable = saved.enabled && saved.pin == nil
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             stored = PersistentFirewall()
             // A new installation may legitimately have no saved state.
@@ -72,7 +73,13 @@ actor FirewallEngine {
     }
     func status() -> Data {
         var snapshot = value
+        snapshot.enabled = stored.enabled
         snapshot.selectedCountry = selectedCountry
+        if let issue = snapshot.confirmationIssue(expectedCountry: selectedCountry, now: Date()) {
+            snapshot.mode = .error
+            snapshot.reason = issue
+            snapshot.activity = nil
+        }
         snapshot.recentEvents = journal.recent()
         snapshot.recentIncidents = journal.recentIncidents()
         snapshot.helperRevision = FirewallConstants.helperRevision
@@ -163,6 +170,10 @@ actor FirewallEngine {
             mutated = true
             try firewall.installLocked(pin: approved, state: &stored)
             if trial { journal.record("trial_started", "Таймер запущен, прямой выход заблокирован") }
+            value.mode = .locked
+            value.enabled = true
+            value.rulesVerified = true
+            value.reason = "Интернет заблокирован · проверяем страну выхода"
             value.activity = .checkingCountry
             _ = try await HappMonitor.verifyCountry(selectedCountry)
             guard revision == current else { return status() }
