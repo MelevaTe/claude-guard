@@ -1,5 +1,8 @@
 import Foundation
 import CFNetwork
+#if SWIFT_PACKAGE
+import GuardProcessIdentity
+#endif
 
 struct VerifiedExit {
     let ip: String

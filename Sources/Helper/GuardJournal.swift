@@ -1,9 +1,12 @@
 import Foundation
 
 final class GuardJournal {
-    private let url = RootDisk.directory.appendingPathComponent("events.json")
+    private let url: URL
     private var events: [GuardEvent]
-    init() { events = (try? RootDisk.load([GuardEvent].self, from: url)) ?? [] }
+    init(directory: URL = RootDisk.directory) {
+        url = directory.appendingPathComponent("events.json")
+        events = (try? RootDisk.load([GuardEvent].self, from: url)) ?? []
+    }
     func record(_ event: String, _ detail: String) {
         events.append(GuardEvent(date: Date(), event: event, detail: String(detail.prefix(1000))))
         events = Array(events.suffix(100))

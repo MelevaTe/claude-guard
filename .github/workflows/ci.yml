@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - name: Show Xcode version
         run: xcodebuild -version
-      - name: Test core
+      - name: Test core and firewall engine
         run: swift test
       - name: Build unsigned Release
         run: |

@@ -1,7 +1,7 @@
 import Foundation
 
 enum FirewallConstants {
-    static let helperRevision = 17
+    static let helperRevision = 18
     static let service = "com.melevate.ClaudeGuard.Helper"
     static let helperPath = "/Library/PrivilegedHelperTools/" + service
     static let dataPath = "/Library/Application Support/ClaudeGuard"
