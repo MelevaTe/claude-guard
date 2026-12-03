@@ -1,0 +1,37 @@
+import XCTest
+@testable import GuardCore
+
+final class GuardStatusTests: XCTestCase {
+    func testWiFiRecoveryCombinesEventsAndKeepsItsDuration() throws {
+        func event(_ second: Double, _ name: String, _ detail: String = "") -> GuardEvent {
+            GuardEvent(date: Date(timeIntervalSinceReferenceDate: second), event: name, detail: detail)
+        }
+        let groups = GuardIncident.group([
+            event(1, "network_event"), event(2, "wifi_changed"), event(2.1, "locked"),
+            event(5, "happ_reconnect"), event(10, "restored", "Два подтверждения DE; 2 адреса VPN"),
+            event(15, "server_changed"), event(16, "locked")
+        ])
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertNil(groups[0].duration, "An open incident is not a successful recovery")
+        XCTAssertEqual(groups[0].title, "Сервер HAPP требует подтверждения")
+        XCTAssertEqual(groups[1].title, "Wi-Fi изменился")
+        XCTAssertEqual(groups[1].duration, 9)
+        XCTAssertTrue(try XCTUnwrap(groups[1].summary).contains("Германия"))
+        XCTAssertEqual(groups[1].events.count, 5)
+    }
+
+    func testAttentionAlertsSkipBriefRecoveryAndNotifyOnlyOnce() {
+        var alerts = ProtectionAlerts()
+        let start = Date(timeIntervalSinceReferenceDate: 100)
+        XCTAssertNil(alerts.observe("Ждём HAPP", now: start))
+        XCTAssertNil(alerts.observe("Ждём HAPP", now: start.addingTimeInterval(29)))
+        XCTAssertNil(alerts.observe(nil, now: start.addingTimeInterval(29)))
+        XCTAssertNil(alerts.observe("Ждём HAPP", now: start.addingTimeInterval(30)))
+        XCTAssertEqual(alerts.observe("HAPP не отвечает", now: start.addingTimeInterval(60)), "HAPP не отвечает")
+        XCTAssertNil(alerts.observe("Ждём сеть", now: start.addingTimeInterval(70)))
+        XCTAssertNil(alerts.observe(nil, now: start.addingTimeInterval(80)))
+        XCTAssertEqual(alerts.observe("Подтвердите сервер", immediate: true, now: start.addingTimeInterval(81)),
+                       "Подтвердите сервер")
+        XCTAssertNil(alerts.observe("Подтвердите сервер", immediate: true, now: start.addingTimeInterval(82)))
+    }
+}

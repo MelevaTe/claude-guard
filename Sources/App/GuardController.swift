@@ -1,0 +1,399 @@
+import Foundation
+import AppKit
+import ServiceManagement
+
+@MainActor
+final class GuardController: ObservableObject {
+    enum State: Equatable { case loading, setup, checking, blocked, allowed, error }
+    @Published private(set) var state: State = .loading
+    @Published private(set) var detail = ""
+    @Published private(set) var activity: FirewallActivity?
+    @Published private(set) var recoveryIssue: FirewallRecoveryIssue?
+    @Published private(set) var trialDeadline: Date?
+    @Published private(set) var busy = false
+    @Published private(set) var lastCheck: Date?
+    @Published private(set) var selectedCountry = CountryCatalog.defaultCode
+    @Published private(set) var recentIncidents: [GuardIncident] = []
+    @Published private(set) var needsServerApproval = false
+    @Published private(set) var needsCountryReview = false
+    @Published private(set) var helperNeedsUpdate = false
+    @Published private(set) var recoveryNeedsAttention = false
+    @Published private(set) var checkingNetwork = false
+    @Published private(set) var notice: String?
+    @Published private(set) var installed = HelperInstaller.exists
+    @Published private(set) var protectionEnabled = false
+    @Published private(set) var notificationsEnabled = false
+    @Published private(set) var changingNotifications = false
+    var presentDialog: ((GuardDialog) -> Void)?
+    let preview = CommandLine.arguments.contains("--preview")
+    private let client = FirewallClient()
+    private var polling: Task<Void, Never>?
+    private lazy var notifications = GuardNotifications()
+    private var alertState = ProtectionAlerts()
+    private var statusRevision = UUID()
+    private var noticeTask: Task<Void, Never>?
+    private var startingTrial = false
+    private var lastStatus: Date?
+
+    init() {
+        if preview {
+            state = .setup
+            detail = "Предпросмотр. Защита выключена"
+            #if DEBUG
+            configurePreview()
+            #endif
+            return
+        }
+        if !installed {
+            state = .setup
+            detail = "Фоновая служба ещё не установлена."
+        }
+        notificationsEnabled = notifications.enabled
+        if HelperInstaller.exists && SMAppService.mainApp.status == .notRegistered {
+            try? SMAppService.mainApp.register()
+        }
+        polling = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if HelperInstaller.exists && (!self.busy || self.startingTrial) {
+                    let revision = self.statusRevision
+                    do {
+                        let status = try await self.client.call("status")
+                        if self.statusRevision == revision, !self.busy || status.trialDeadline != nil {
+                            self.apply(status)
+                        }
+                    } catch {
+                        if self.statusRevision == revision, !self.busy { self.reportServiceUnavailable() }
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+    #if DEBUG
+    private func configurePreview() {
+        switch CommandLine.arguments.last {
+        case "checking":
+            state = .checking; activity = .checkingCountry
+        case "protected":
+            state = .allowed; protectionEnabled = true; lastCheck = Date()
+        case "waiting":
+            state = .blocked; protectionEnabled = true; activity = .waitingForNetwork
+        case "reconnecting":
+            state = .blocked; protectionEnabled = true; activity = .reconnectingHapp
+        case "verifying":
+            state = .blocked; protectionEnabled = true; activity = .checkingCountry
+        default:
+            break
+        }
+    }
+    #endif
+
+    var title: String {
+        switch state {
+        case .loading: return "Проверяем состояние защиты"
+        case .setup: return "Защита выключена"
+        case .checking: return "Проверяем соединение"
+        case .blocked: return needsServerApproval ? "Нужно подтвердить сервер HAPP" : "Интернет заблокирован"
+        case .allowed: return "\(CountryCatalog.name(selectedCountry)) · Mac защищён"
+        case .error: return "Защита не подтверждена"
+        }
+    }
+    var buttonTitle: String {
+        if state == .loading { return "Проверяем…" }
+        if trialDeadline != nil { return "Завершить пробный режим" }
+        if protectionEnabled { return "Выключить защиту" }
+        return busy ? "Проверяем…" : "Включить защиту"
+    }
+
+    var canChangeProtection: Bool { state != .loading && !busy && !preview }
+
+    var requiresAttention: Bool {
+        state != .loading && (state == .error || needsServerApproval || needsCountryReview || recoveryNeedsAttention)
+    }
+
+    var recoveryAdvice: String? {
+        if needsServerApproval { return "В HAPP изменился сервер или его адреса. Подтвердите сервер в меню." }
+        if needsCountryReview { return "Страна выхода не совпадает. Проверьте выбранный сервер в HAPP." }
+        if recoveryNeedsAttention, state != .error {
+            switch recoveryIssue {
+            case .networkUnavailable: return "Сеть долго не возвращается. Проверьте подключение."
+            case .happUnavailable: return "HAPP долго не отвечает. Откройте HAPP и проверьте подключение."
+            case .countryUnconfirmed: return "Страна долго не подтверждается. Проверьте сервер в HAPP."
+            case .systemRequestFailed: return "Системный запрос не проходит. Запустите проверку защиты в меню."
+            case nil: return "Восстановление затянулось. Проверьте подключение HAPP."
+            }
+        }
+        return nil
+    }
+
+    func prepareForDisplay() {
+        guard installed, !busy, !preview,
+              lastStatus.map({ Date().timeIntervalSince($0) > 3 }) ?? true else { return }
+        state = .loading
+    }
+
+    private func apply(_ status: FirewallStatus) {
+        lastStatus = Date()
+        let target = status.selectedCountry ?? CountryCatalog.defaultCode
+        if target != selectedCountry {
+            selectedCountry = target
+            lastCheck = nil
+        }
+        if !installed { installed = true }
+        if protectionEnabled != status.enabled { protectionEnabled = status.enabled }
+        if detail != status.reason { detail = status.reason }
+        if activity != status.activity { activity = status.activity }
+        if recoveryIssue != status.recoveryIssue { recoveryIssue = status.recoveryIssue }
+        if trialDeadline != status.trialDeadline { trialDeadline = status.trialDeadline }
+
+        let incidents = status.recentIncidents ?? (status.recentEvents ?? []).map {
+            GuardIncident(date: $0.date, title: $0.message)
+        }
+        if recentIncidents != incidents { recentIncidents = incidents }
+        let outdated = (status.helperRevision ?? 0) < FirewallConstants.helperRevision
+        if helperNeedsUpdate != outdated { helperNeedsUpdate = outdated }
+        let approval = status.needsServerApproval == true
+        if needsServerApproval != approval { needsServerApproval = approval }
+        let countryReview = status.needsCountryReview == true
+        if needsCountryReview != countryReview { needsCountryReview = countryReview }
+        let check = status.enabled ? (status.checkedAt ?? lastCheck) : nil
+        if lastCheck != check { lastCheck = check }
+
+        let next: State
+        switch status.mode {
+        case .off: next = .setup
+        case .checking: next = .checking
+        case .allowed:
+            let current = (status.checkedAt?.timeIntervalSinceNow ?? -100) > -HealthTiming.staleAfter
+            next = status.rulesVerified && status.country == target && current ? .allowed : .error
+        case .locked: next = status.rulesVerified ? .blocked : .error
+        case .error: next = .error
+        }
+        if state != next { state = next }
+        updateAlerts()
+    }
+
+    func changeCountry(_ code: String) async throws {
+        guard !busy, !preview, trialDeadline == nil else { throw GuardError.unavailable("Дождитесь завершения текущей операции или пробного режима.") }
+        guard code != selectedCountry else { return }
+        busy = true
+        statusRevision = UUID()
+        defer { busy = false }
+        if !HelperInstaller.exists { try HelperInstaller.install() }
+        let status = try await client.call("select-country", country: code)
+        apply(status)
+        guard status.selectedCountry == code else { throw GuardError.unavailable(status.reason) }
+    }
+
+    func suggestedHappCountry() -> String? {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Preferences/com.happ.plist")
+        guard let data = try? Data(contentsOf: url),
+              let preferences = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let label = preferences["Preferences.lastServerName"] as? String else { return nil }
+        return CountryCatalog.suggestion(from: label)
+    }
+
+    private func reportServiceUnavailable() {
+        state = .error
+        activity = nil
+        recoveryIssue = nil
+        needsServerApproval = false
+        needsCountryReview = false
+        detail = "Нет связи со службой. Состояние защиты не подтверждено"
+        updateAlerts()
+    }
+
+    private func updateAlerts() {
+        let active = protectionEnabled && trialDeadline == nil
+        let hasProblem = active && (state == .blocked || state == .error || recoveryIssue == .systemRequestFailed)
+        let now = Date()
+        let immediate = needsServerApproval || needsCountryReview
+        let reason = state == .error ? detail : recoveryIssue?.message ?? detail
+        let event = alertState.observe(hasProblem ? reason : nil, immediate: immediate, now: now)
+        let prolonged = alertState.isProlonged(at: now)
+        if recoveryNeedsAttention != prolonged { recoveryNeedsAttention = prolonged }
+        if let event, notificationsEnabled {
+            notifications.sendAttention(state == .error ? event : recoveryAdvice ?? event)
+        }
+    }
+
+    func updateHelper() {
+        guard helperNeedsUpdate, !busy, !preview, trialDeadline == nil else { return }
+        busy = true
+        statusRevision = UUID()
+        defer { busy = false }
+        do {
+            try HelperInstaller.install()
+            client.disconnect()
+            lastStatus = nil
+            state = .loading
+        } catch { showNotice(error.localizedDescription) }
+    }
+
+    func setNotifications(_ enabled: Bool) {
+        guard !preview, !changingNotifications, notificationsEnabled != enabled else { return }
+        if !enabled {
+            notifications.enabled = false
+            notificationsEnabled = false
+            notifications.clear()
+            return
+        }
+        changingNotifications = true
+        Task {
+            defer { changingNotifications = false }
+            do {
+                let granted = try await notifications.requestPermission()
+                notifications.enabled = granted
+                notificationsEnabled = granted
+                if !granted {
+                    showNotice("Разрешите Claude Guard в разделе «Уведомления» настроек macOS.")
+                }
+            } catch {
+                showNotice("Не удалось включить уведомления.")
+            }
+        }
+    }
+
+    private func showNotice(_ message: String) {
+        noticeTask?.cancel()
+        notice = message
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            if !Task.isCancelled { self?.notice = nil }
+        }
+    }
+
+    func toggle() {
+        guard canChangeProtection else { return }
+        if protectionEnabled { disableProtection(); return }
+        recheck()
+    }
+    func startTrial() {
+        guard canChangeProtection, !protectionEnabled else { return }
+        presentDialog?(.confirmation(title: "Пробный режим на 45 секунд",
+                                     message: "Подключите HAPP. Claude Guard проверит страну выхода и на 45 секунд включит защиту для всего Mac. Затем защита выключится автоматически.",
+                                     button: "Начать", role: nil, action: { [weak self] in
+            self?.recheck(trial: true)
+        }))
+    }
+
+    private func recheck(trial: Bool = false) {
+        guard canChangeProtection, trialDeadline == nil, !trial || !protectionEnabled else { return }
+        busy = true
+        startingTrial = trial
+        statusRevision = UUID()
+        Task {
+            defer { busy = false; startingTrial = false }
+            do {
+                if !HelperInstaller.exists {
+                    detail = "macOS запросит разрешение на установку фоновой службы"
+                    try HelperInstaller.install()
+                    installed = true
+                    try? SMAppService.mainApp.register()
+                }
+                state = .checking
+                activity = .checkingCountry
+                recoveryIssue = nil
+                detail = "Проверяем страну выхода через HAPP"
+                apply(try await client.call(trial ? "trial-45" : "enable"))
+            } catch {
+                state = protectionEnabled ? .error : .setup
+                activity = nil
+                detail = error.localizedDescription
+                updateAlerts()
+            }
+        }
+    }
+    func approveHappServer() {
+        guard protectionEnabled, needsServerApproval, !busy else { return }
+        presentDialog?(.confirmation(title: "Проверить выбранный сервер HAPP?",
+                                     message: "Доступ возобновится после подтверждения выбранной страны выхода.",
+                                     button: "Проверить", role: nil, action: { [weak self] in
+            guard let self, self.protectionEnabled, self.needsServerApproval else { return }
+            self.recheck()
+        }))
+    }
+
+    func checkNetwork() {
+        guard !checkingNetwork else { return }
+        checkingNetwork = true
+        showNotice("Проверяем системный выход, IPv4, IPv6 и DNS…")
+        Task {
+            defer { checkingNetwork = false }
+            do {
+                let snapshot = try await client.call("check-network")
+                guard let checks = snapshot.networkChecks else {
+                    showNotice("Обновите фоновую службу для сетевой проверки.")
+                    return
+                }
+                noticeTask?.cancel()
+                notice = nil
+                presentDialog?(.network(checks))
+            } catch {
+                showNotice("Не удалось выполнить сетевую проверку.")
+            }
+        }
+    }
+
+    func copyDiagnostics() {
+        Task {
+            do {
+                let snapshot = try await client.call("diagnostics")
+                let text = "Claude Guard " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+                    + "\n" + ISO8601DateFormatter().string(from: Date()) + "\n" + snapshot.reason
+                NSPasteboard.general.clearContents()
+                guard NSPasteboard.general.setString(text, forType: .string) else {
+                    throw GuardError.unavailable("Не удалось скопировать диагностику")
+                }
+                showNotice("Диагностика скопирована")
+            } catch { showNotice("Не удалось получить диагностику") }
+        }
+    }
+    private func disableProtection() {
+        presentDialog?(.confirmation(title: "Выключить защиту?",
+                                     message: "Все приложения снова смогут подключаться напрямую, в том числе без HAPP.",
+                                     button: "Выключить", role: .destructive, action: { [weak self] in
+            self?.confirmDisableProtection()
+        }))
+    }
+
+    private func confirmDisableProtection() {
+        guard protectionEnabled, !busy else { return }
+        busy = true
+        statusRevision = UUID()
+        Task {
+            defer { busy = false }
+            do { apply(try await client.call("disable")) }
+            catch { reportServiceUnavailable() }
+        }
+    }
+    func remove() {
+        guard !busy else { return }
+        presentDialog?(.confirmation(title: "Удалить фоновую службу?",
+                                     message: "Защита будет выключена. macOS запросит разрешение администратора.",
+                                     button: "Удалить", role: .destructive, action: { [weak self] in
+            self?.confirmRemove()
+        }))
+    }
+
+    private func confirmRemove() {
+        guard installed, !busy else { return }
+        statusRevision = UUID()
+        do {
+            try HelperInstaller.uninstall()
+            installed = false; protectionEnabled = false; state = .setup; detail = "Служба удалена"
+            lastCheck = nil
+            activity = nil
+            recoveryIssue = nil
+            trialDeadline = nil
+            recentIncidents = []
+            needsServerApproval = false
+            needsCountryReview = false
+            helperNeedsUpdate = false
+            updateAlerts()
+            try? SMAppService.mainApp.unregister()
+        } catch { detail = error.localizedDescription }
+    }
+}
