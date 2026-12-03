@@ -12,6 +12,7 @@ actor FirewallEngine {
     private var recoveryWanted = false
     private var sleeping = false
     private var lastRouteIssue: String?
+    private var pendingApproval: PendingHappApproval?
     private var reconnectAfterNetworkChange = false
     private var nextReconnect = Date.distantPast
     private var selectedCountry: String {
@@ -85,6 +86,10 @@ actor FirewallEngine {
         snapshot.recentIncidents = journal.recentIncidents()
         snapshot.helperRevision = FirewallConstants.helperRevision
         snapshot.trialDeadline = stored.trialDeadline
+        if snapshot.mode == .locked, snapshot.needsServerApproval == true,
+           let pendingApproval, Date() < pendingApproval.expiresAt {
+            snapshot.serverApproval = pendingApproval.candidate
+        }
         return (try? JSONEncoder().encode(snapshot)) ?? Data()
     }
 
@@ -141,38 +146,58 @@ actor FirewallEngine {
         return (try? JSONEncoder().encode(snapshot)) ?? Data()
     }
 
-    func enable(trial: Bool = false, trialSeconds: TimeInterval = 20) async -> Data {
+    func enable(trial: Bool = false, trialSeconds: TimeInterval = 20, approvalID: UUID? = nil) async -> Data {
         _ = reconcileExternalDisable()
         guard !stateUnreadable else { return status() }
         guard !sleeping, !probeInProgress, stored.trialID == nil, !trial || !stored.enabled else { return status() }
+        let approval: PendingHappApproval?
+        if let approvalID {
+            guard stored.enabled, value.mode == .locked, value.rulesVerified, value.needsServerApproval == true,
+                  let pendingApproval, pendingApproval.candidate.id == approvalID,
+                  Date() < pendingApproval.expiresAt else { return status() }
+            approval = pendingApproval
+        } else {
+            guard !stored.enabled else { return status() }
+            approval = nil
+        }
         probeInProgress = true
         defer { probeInProgress = false }
         let previous = stored
         var mutated = false
         let current = UUID(); revision = current
-        value.mode = .checking
-        value.reason = "Проверяем HAPP и страну выхода"
-        value.activity = .waitingForHapp
-        value.recoveryIssue = nil
-        journal.record("enable_attempt", trial ? "Пробный режим" : "Обычный режим")
         do {
-            let before = try capture(includeConnecting: stored.enabled)
-            try FirewallRules.validate(before)
-            // While already protected, a newly confirmed server may need its
-            // entry addresses installed before its proxy can answer.
-            if !stored.enabled {
+            let approved: HappPin
+            if let approval {
+                approved = approval.pin
+            } else {
+                value.mode = .checking
+                value.reason = "Проверяем HAPP и страну выхода"
                 value.activity = .checkingCountry
+                value.recoveryIssue = nil
+                journal.record("enable_attempt", trial ? "Пробный режим" : "Обычный режим")
+                let before = try capture()
+                try FirewallRules.validate(before)
                 _ = try await HappMonitor.verifyCountry(selectedCountry)
-            }
-            guard revision == current else { return status() }
-            let after = try capture(includeConnecting: stored.enabled)
-            guard HappMonitor.sameIdentity(before, after) else { throw FirewallFailure.command("HAPP переключился во время проверки") }
-            // TCP sockets may close or be created during a healthy preflight.
-            // Keep only the addresses observed in this unchanged HAPP session.
-            let approved = HappPin(serverID: after.serverID, processID: after.processID, processBirth: after.processBirth,
+                guard revision == current else { return status() }
+                let after = try capture()
+                guard HappMonitor.sameIdentity(before, after) else {
+                    throw FirewallFailure.command("HAPP переключился во время проверки")
+                }
+                approved = HappPin(serverID: after.serverID, processID: after.processID, processBirth: after.processBirth,
                                    peers: before.peers.union(after.peers), tunnelInterface: after.tunnelInterface)
-            try FirewallRules.validate(approved)
+                try FirewallRules.validate(approved)
+            }
             guard try withPFMutation({
+                if let approval, let approvalID {
+                    let observed = try? HappMonitor.approvalPin(home: home)
+                    guard let observed, approval.matches(id: approvalID, observed: observed, now: Date()) else {
+                        refreshApproval(observed: observed)
+                        return
+                    }
+                    pendingApproval = nil
+                    value.needsServerApproval = nil
+                    journal.record("enable_attempt", "Ручное подтверждение кандидата HAPP")
+                }
                 stored.enabled = true; stored.pin = approved
                 recoveryWanted = true
                 if trial {
@@ -182,7 +207,7 @@ actor FirewallEngine {
                 try RootDisk.save(stored, to: RootDisk.stateURL)
                 mutated = true
                 try firewall.installLocked(pin: approved, state: &stored)
-            }) else { return status() }
+            }), mutated else { return status() }
             if trial { journal.record("trial_started", "Таймер запущен, прямой выход заблокирован") }
             value.mode = .locked
             value.enabled = true
@@ -191,7 +216,8 @@ actor FirewallEngine {
             value.activity = .checkingCountry
             _ = try await HappMonitor.verifyCountry(selectedCountry)
             guard revision == current else { return status() }
-            guard HappMonitor.sameRoute(try capture(permitNoConnections: true), approved: approved) else {
+            guard HappMonitor.sameRoute(try capture(permitNoConnections: true, includeConnecting: approval != nil),
+                                        approved: approved) else {
                 throw FirewallFailure.command("Маршрут HAPP изменился во время проверки")
             }
             try allow(approved, restored: previous.enabled)
@@ -312,6 +338,7 @@ actor FirewallEngine {
 
     private func cancelRecovery() {
         revision = UUID(); recoveryWanted = false; expiryTask?.cancel()
+        pendingApproval = nil
         reconnectAfterNetworkChange = false
         nextReconnect = .distantPast
     }
@@ -368,6 +395,7 @@ actor FirewallEngine {
             let selected = try HappMonitor.selectedServer(home: home)
             guard selected == pin.serverID else {
                 waitForRoute("server_changed", "В HAPP выбран другой сервер. Подтвердите его в меню.", approval: true)
+                refreshApproval(observed: stored.trialID == nil ? try? HappMonitor.approvalPin(home: home) : nil)
                 return
             }
             observed = try capture(permitNoConnections: true)
@@ -390,8 +418,11 @@ actor FirewallEngine {
 
         guard let candidate = pin.recoveryCandidate(observed: observed) else {
             waitForRoute("entry_changed", "Изменились адреса сервера HAPP. Подтвердите его в меню.", approval: true)
+            refreshApproval(observed: stored.trialID == nil ? try? HappMonitor.approvalPin(home: home) : nil)
             return
         }
+        pendingApproval = nil
+        value.needsServerApproval = nil
 
         if value.mode == .allowed, !HappMonitor.sameRoute(observed, approved: pin) {
             lock("HAPP переподключился. Проверяем страну выхода…", automatic: true, activity: .checkingCountry)
@@ -473,8 +504,22 @@ actor FirewallEngine {
         lastRouteIssue = event
         if value.mode != .locked || value.reason != reason { lock(reason, automatic: true) }
         value.needsServerApproval = approval
+        if !approval { pendingApproval = nil }
         if value.mode == .locked { value.activity = activity }
         nextCountryCheck = Date().addingTimeInterval(2)
+    }
+
+    private func refreshApproval(observed: HappPin?) {
+        let now = Date()
+        guard let observed, let approved = stored.pin, value.mode == .locked, value.rulesVerified else {
+            pendingApproval = nil
+            return
+        }
+        if let pendingApproval, pendingApproval.matches(id: pendingApproval.candidate.id, observed: observed, now: now) {
+            return
+        }
+        let name = HappMonitor.selectedServerName(home: home, serverID: observed.serverID)
+        pendingApproval = PendingHappApproval(observed: observed, approved: approved, now: now, serverName: name)
     }
 
     private func capture(permitNoConnections: Bool = false, includeConnecting: Bool = false) throws -> HappPin {
@@ -602,6 +647,7 @@ actor FirewallEngine {
     private func lock(_ reason: String, automatic: Bool, activity: FirewallActivity? = nil) {
         if value.mode == .locked && value.recoveryIssue == .networkPolicyViolation { return }
         revision = UUID(); recoveryWanted = automatic; expiryTask?.cancel()
+        pendingApproval = nil
         nextCountryCheck = Date().addingTimeInterval(2)
         guard stored.enabled, let pin = stored.pin else { return }
         do {

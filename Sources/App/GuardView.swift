@@ -155,7 +155,7 @@ struct GuardView: View {
             if controller.installed {
                 if controller.needsServerApproval {
                     Button("Подтвердить сервер HAPP…") { controller.approveHappServer() }
-                        .disabled(!controller.canChangeProtection || controller.trialDeadline != nil)
+                        .disabled(!controller.canApproveHappServer)
                 }
                 Button("Проверить защиту…") { controller.checkNetwork() }
                     .disabled(controller.checkingNetwork || controller.busy)

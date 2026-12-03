@@ -186,6 +186,7 @@ struct FirewallStatus: Codable {
     var helperRevision: Int? = nil
     var recentIncidents: [GuardIncident]? = nil
     var needsCountryReview: Bool? = nil
+    var serverApproval: HappApprovalCandidate? = nil
 
     func confirmationIssue(expectedCountry: String, now: Date) -> String? {
         guard mode == .allowed || mode == .locked else { return nil }

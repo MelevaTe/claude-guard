@@ -1,7 +1,7 @@
 import Foundation
 
 enum FirewallConstants {
-    static let helperRevision = 16
+    static let helperRevision = 17
     static let service = "com.melevate.ClaudeGuard.Helper"
     static let helperPath = "/Library/PrivilegedHelperTools/" + service
     static let dataPath = "/Library/Application Support/ClaudeGuard"
@@ -15,6 +15,7 @@ protocol FirewallControl {
     func diagnostics(reply: @escaping (Data) -> Void)
     func status(reply: @escaping (Data) -> Void)
     func enable(reply: @escaping (Data) -> Void)
+    func approveHappServer(_ candidateID: String, reply: @escaping (Data) -> Void)
     func testHealthExpiry(reply: @escaping (Data) -> Void)
     func testHealthFailure(reply: @escaping (Data) -> Void)
     func trial45(reply: @escaping (Data) -> Void)

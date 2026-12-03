@@ -183,7 +183,37 @@ struct HappPin: Codable, Equatable, Sendable {
     }
 }
 
+struct HappApprovalCandidate: Codable, Equatable {
+    let id: UUID
+    let serverChanged: Bool
+    let peerCount: Int
+    let serverName: String?
+}
 
+struct PendingHappApproval {
+    let pin: HappPin
+    let candidate: HappApprovalCandidate
+    let expiresAt: Date
+
+    init?(observed: HappPin, approved: HappPin, now: Date, serverName: String? = nil) {
+        guard (try? FirewallRules.validate(observed)) != nil else { return nil }
+        let serverChanged = approved.serverID != observed.serverID
+        if serverChanged {
+            // HAPP can change the selection before its previous core exits.
+            guard approved.processID != observed.processID || approved.processBirth != observed.processBirth else { return nil }
+        } else {
+            guard !observed.peers.isSubset(of: approved.peers) else { return nil }
+        }
+        pin = observed
+        candidate = HappApprovalCandidate(id: UUID(), serverChanged: serverChanged,
+                                          peerCount: observed.peers.count, serverName: serverName)
+        expiresAt = now.addingTimeInterval(60)
+    }
+
+    func matches(id: UUID, observed: HappPin, now: Date) -> Bool {
+        id == candidate.id && now < expiresAt && observed == pin
+    }
+}
 
 extension HappPin {
     /// Automatic recovery may adopt a new process and tunnel only for the same

@@ -14,6 +14,12 @@ final class FirewallService: NSObject, NSXPCListenerDelegate, FirewallControl {
     func diagnostics(reply: @escaping (Data) -> Void) { Task { reply(await engine.diagnostics()) } }
     func status(reply: @escaping (Data) -> Void) { Task { reply(await engine.status()) } }
     func enable(reply: @escaping (Data) -> Void) { Task { reply(await engine.enable()) } }
+    func approveHappServer(_ candidateID: String, reply: @escaping (Data) -> Void) {
+        Task {
+            guard let id = UUID(uuidString: candidateID) else { reply(await engine.status()); return }
+            reply(await engine.enable(approvalID: id))
+        }
+    }
     func testHealthExpiry(reply: @escaping (Data) -> Void) { Task { reply(await engine.testHealthExpiry()) } }
     func testHealthFailure(reply: @escaping (Data) -> Void) { Task { reply(await engine.testHealthFailure()) } }
     func trial45(reply: @escaping (Data) -> Void) { Task { reply(await engine.enable(trial: true, trialSeconds: GuardConstants.trialDuration)) } }
