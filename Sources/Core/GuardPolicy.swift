@@ -6,6 +6,29 @@ enum GuardConstants {
     static let trialDuration: TimeInterval = 45
 }
 
+struct FirewallCommandNotSent: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+@MainActor
+enum ProtectionCommand {
+    static func resolve(send: () async throws -> FirewallStatus,
+                        refreshing: () -> Void,
+                        readStatus: () async throws -> FirewallStatus) async throws -> FirewallStatus {
+        do {
+            return try await send()
+        } catch let error as FirewallCommandNotSent {
+            throw error
+        } catch {
+            // A lost reply can follow an applied command. Query the service
+            // without repeating the mutation.
+            refreshing()
+            return try await readStatus()
+        }
+    }
+}
+
 struct ProtectionAlerts {
     static let delay: TimeInterval = 30
     private var startedAt: Date?
@@ -40,7 +63,9 @@ struct GuardEvent: Codable {
         "sleep": "Mac переходит в сон",
         "wake": "Mac вышел из сна",
         "route_failed": "Туннель HAPP недоступен",
-        "happ_reconnect": "Переподключаем прежний сервер HAPP",
+        "happ_reconnect": "Запрашиваем подключение прежнего сервера HAPP",
+        "happ_reconnect_sent": "Система приняла команду подключения HAPP",
+        "happ_reconnect_failed": "Не удалось передать команду подключения HAPP",
         "server_changed": "Выбран другой сервер HAPP",
         "entry_changed": "Изменились адреса сервера HAPP",
         "country_selected": "Выбрана новая страна выхода",

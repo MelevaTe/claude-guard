@@ -22,6 +22,7 @@ final class GuardController: ObservableObject {
     @Published private(set) var notice: String?
     @Published private(set) var installed = HelperInstaller.exists
     @Published private(set) var protectionEnabled = false
+    @Published private var protectionStatusUncertain = false
     @Published private(set) var notificationsEnabled = false
     @Published private(set) var changingNotifications = false
     var presentDialog: ((GuardDialog) -> Void)?
@@ -101,13 +102,13 @@ final class GuardController: ObservableObject {
         }
     }
     var buttonTitle: String {
-        if state == .loading { return "Проверяем…" }
+        if state == .loading || protectionStatusUncertain { return "Проверяем состояние…" }
         if trialDeadline != nil { return "Завершить пробный режим" }
         if protectionEnabled { return "Выключить защиту" }
         return busy ? "Проверяем…" : "Включить защиту"
     }
 
-    var canChangeProtection: Bool { state != .loading && !busy && !preview }
+    var canChangeProtection: Bool { state != .loading && !protectionStatusUncertain && !busy && !preview }
 
     var requiresAttention: Bool {
         state != .loading && (state == .error || needsServerApproval || needsCountryReview || recoveryNeedsAttention
@@ -135,10 +136,12 @@ final class GuardController: ObservableObject {
         guard installed, !busy, !preview,
               lastStatus.map({ Date().timeIntervalSince($0) > 3 }) ?? true else { return }
         state = .loading
+        detail = "Запрашиваем данные фоновой службы…"
     }
 
     private func apply(_ status: FirewallStatus) {
         lastStatus = Date()
+        if status.mode != .checking { protectionStatusUncertain = false }
         let target = status.selectedCountry ?? CountryCatalog.defaultCode
         if target != selectedCountry {
             selectedCountry = target
@@ -195,7 +198,7 @@ final class GuardController: ObservableObject {
     }
 
     func changeCountry(_ code: String) async throws {
-        guard !busy, !preview, trialDeadline == nil else { throw GuardError.unavailable("Дождитесь завершения текущей операции или пробного режима.") }
+        guard canChangeProtection, trialDeadline == nil else { throw GuardError.unavailable("Дождитесь подтверждения состояния защиты или завершения пробного режима.") }
         guard code != selectedCountry else { return }
         busy = true
         statusRevision = UUID()
@@ -216,16 +219,21 @@ final class GuardController: ObservableObject {
     }
 
     private func reportServiceUnavailable() {
+        clearUnconfirmedProtection()
+        state = .error
+        detail = "Нет связи со службой. Состояние защиты не подтверждено"
+        updateAlerts()
+    }
+
+    private func clearUnconfirmedProtection() {
+        protectionStatusUncertain = true
         confirmationExpiry?.cancel()
         confirmationExpiry = nil
         lastCheck = nil
-        state = .error
         activity = nil
         recoveryIssue = nil
         needsServerApproval = false
         needsCountryReview = false
-        detail = "Нет связи со службой. Состояние защиты не подтверждено"
-        updateAlerts()
     }
 
     private func updateAlerts() {
@@ -320,17 +328,14 @@ final class GuardController: ObservableObject {
                 activity = .checkingCountry
                 recoveryIssue = nil
                 detail = "Проверяем страну выхода через HAPP"
-                apply(try await client.call(trial ? "trial-45" : "enable"))
+                await runProtectionCommand(trial ? "trial-45" : "enable")
             } catch {
-                state = protectionEnabled ? .error : .setup
-                activity = nil
-                detail = error.localizedDescription
-                updateAlerts()
+                showNotice(error.localizedDescription)
             }
         }
     }
     func approveHappServer() {
-        guard protectionEnabled, needsServerApproval, !busy else { return }
+        guard protectionEnabled, needsServerApproval, canChangeProtection else { return }
         presentDialog?(.confirmation(title: "Проверить выбранный сервер HAPP?",
                                      message: "Доступ возобновится после подтверждения выбранной страны выхода.",
                                      button: "Проверить", role: nil, action: { [weak self] in
@@ -383,13 +388,32 @@ final class GuardController: ObservableObject {
     }
 
     private func confirmDisableProtection() {
-        guard protectionEnabled, !busy else { return }
+        guard protectionEnabled, canChangeProtection else { return }
         busy = true
         statusRevision = UUID()
         Task {
             defer { busy = false }
-            do { apply(try await client.call("disable")) }
-            catch { reportServiceUnavailable() }
+            await runProtectionCommand("disable")
+        }
+    }
+
+    private func runProtectionCommand(_ action: String) async {
+        defer { statusRevision = UUID() }
+        do {
+            let status = try await ProtectionCommand.resolve(send: {
+                try await client.call(action)
+            }, refreshing: {
+                statusRevision = UUID()
+                startingTrial = false
+                clearUnconfirmedProtection()
+                state = .loading
+                detail = "Уточняем результат команды…"
+            }, readStatus: {
+                try await client.call("status")
+            })
+            apply(status)
+        } catch {
+            reportServiceUnavailable()
         }
     }
     func remove() {
@@ -407,6 +431,7 @@ final class GuardController: ObservableObject {
         do {
             try HelperInstaller.uninstall()
             installed = false; protectionEnabled = false; state = .setup; detail = "Служба удалена"
+            protectionStatusUncertain = false
             lastCheck = nil
             activity = nil
             recoveryIssue = nil

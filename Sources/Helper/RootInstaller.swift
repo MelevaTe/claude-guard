@@ -59,9 +59,10 @@ enum RootInstaller {
         connectHapp(installation)
     }
 
-    static func connectHapp(_ installation: HelperInstallation) {
-        _ = try? RootCommand.run("/bin/launchctl", ["asuser", String(installation.uid), "/usr/bin/sudo", "-u", installation.username,
-            "/usr/bin/open", "-g", "-b", "com.happ.www", "happ://connect"])
+    @discardableResult
+    static func connectHapp(_ installation: HelperInstallation) -> Bool {
+        (try? RootCommand.run("/bin/launchctl", ["asuser", String(installation.uid), "/usr/bin/sudo", "-u", installation.username,
+            "/usr/bin/open", "-g", "-b", "com.happ.www", "happ://connect"])) != nil
     }
 
     static func uninstall() throws {
