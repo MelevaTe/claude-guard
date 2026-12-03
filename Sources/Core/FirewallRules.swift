@@ -69,6 +69,28 @@ enum FirewallRules {
         return output.joined(separator: "\n")
     }
 
+    static func removeLiveAttachment(_ source: String) -> String {
+        source.components(separatedBy: .newlines).filter {
+            !$0.hasPrefix("anchor \"\(anchor)\"") && !$0.hasPrefix("load anchor \"\(anchor)\"")
+        }.joined(separator: "\n")
+    }
+
+    /// Run only after both candidate rulesets and the rollback filter have been checked.
+    static func commitRemoval(applyLive: () throws -> Void, persist: () throws -> Void,
+                              restoreLive: () throws -> Void) throws {
+        do {
+            try applyLive()
+            try persist()
+        } catch let removalError {
+            do { try restoreLive() }
+            catch {
+                throw FirewallFailure.command("Не удалось снять правила PF: \(removalError.localizedDescription). "
+                    + "Не удалось восстановить действующие правила: \(error.localizedDescription)")
+            }
+            throw removalError
+        }
+    }
+
     static func install(in source: String, rulesPath: String) throws -> String {
         let original = try removeManagedBlocks(source)
         // Support the actual, inspected macOS default. Refuse unknown custom rules instead of replacing them.

@@ -20,7 +20,7 @@ final class PFController {
         try RootDisk.write(Data(changed.utf8), to: candidate)
         _ = try RootCommand.run(pf, ["-n", "-f", candidate.path])
         let current = try RootCommand.run(pf, ["-s", "rules"])
-        let preserved = removeAttachment(current)
+        let preserved = FirewallRules.removeLiveAttachment(current)
         let normalization = preserved.components(separatedBy: .newlines).filter { $0.hasPrefix("scrub") || $0.hasPrefix("no scrub") }
         let filtering = preserved.components(separatedBy: .newlines).filter { !$0.hasPrefix("scrub") && !$0.hasPrefix("no scrub") }
         let live = normalization.joined(separator: "\n") + "\nanchor \"\(FirewallRules.anchor)\" quick\n" + filtering.joined(separator: "\n")
@@ -114,32 +114,67 @@ final class PFController {
     }
 
     func disable(state: inout PersistentFirewall) throws {
-        // Empty only our anchor. Never use pfctl -d or flush another application's rules.
-        try RootDisk.write(Data(), to: rulesURL, mode: 0o644)
-        _ = try RootCommand.run(pf, ["-a", FirewallRules.anchor, "-F", "rules"], acceptFailure: true)
         let original = try String(contentsOf: rootURL, encoding: .utf8)
         let restored = try FirewallRules.removeManagedBlocks(original)
-        let candidate = RootDisk.directory.appendingPathComponent("pf.conf.restore")
-        try RootDisk.write(Data(restored.utf8), to: candidate)
-        _ = try RootCommand.run(pf, ["-n", "-f", candidate.path])
-        let active = removeAttachment(try RootCommand.run(pf, ["-s", "rules"]))
-        let liveURL = RootDisk.directory.appendingPathComponent("root-filter.restore")
-        try RootDisk.write(Data(active.utf8), to: liveURL)
-        _ = try RootCommand.run(pf, ["-n", "-R", "-f", liveURL.path])
-        try RootDisk.write(Data(restored.utf8), to: rootURL, mode: 0o644)
-        _ = try RootCommand.run(pf, ["-R", "-f", liveURL.path])
-        let options = RootDisk.directory.appendingPathComponent("restore-options")
-        try RootDisk.write(Data("set state-policy floating\n".utf8), to: options)
-        _ = try RootCommand.run(pf, ["-O", "-f", options.path])
+        let current = try RootCommand.run(pf, ["-s", "rules"])
+        let active = FirewallRules.removeLiveAttachment(current)
+        let changesLive = active != current
+        let changesBoot = restored != original
+        let resetPolicy = original.contains("\(FirewallRules.begin)\nset state-policy if-bound\n\(FirewallRules.end)")
+            && !restored.split(whereSeparator: \.isNewline).contains {
+                $0.trimmingCharacters(in: .whitespaces).hasPrefix("set state-policy")
+            }
+        let disabled = PersistentFirewall(selectedCountry: state.selectedCountry)
+        if changesLive || changesBoot {
+            // Separate scratch paths avoid overwriting candidates from another process.
+            let scratch = RootDisk.directory.appendingPathComponent("pf-removal-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: scratch) }
+            let candidate = scratch.appendingPathComponent("boot")
+            let liveURL = scratch.appendingPathComponent("filter")
+            let rollbackURL = scratch.appendingPathComponent("filter-before")
+            let options = scratch.appendingPathComponent("options")
+            let rollbackOptions = scratch.appendingPathComponent("options-before")
+            try RootDisk.write(Data(restored.utf8), to: candidate)
+            _ = try RootCommand.run(pf, ["-n", "-f", candidate.path])
+            if changesLive {
+                try RootDisk.write(Data(active.utf8), to: liveURL)
+                try RootDisk.write(Data(current.utf8), to: rollbackURL)
+                _ = try RootCommand.run(pf, ["-n", "-R", "-f", liveURL.path])
+                _ = try RootCommand.run(pf, ["-n", "-R", "-f", rollbackURL.path])
+            }
+            if resetPolicy {
+                try RootDisk.write(Data("set state-policy floating\n".utf8), to: options)
+                try RootDisk.write(Data("set state-policy if-bound\n".utf8), to: rollbackOptions)
+                _ = try RootCommand.run(pf, ["-n", "-O", "-f", options.path])
+                _ = try RootCommand.run(pf, ["-n", "-O", "-f", rollbackOptions.path])
+            }
+            // Leave our anchor intact. Detaching it makes it inert and allows the
+            // previous root filter to be restored without rebuilding the anchor.
+            try FirewallRules.commitRemoval {
+                if changesLive { _ = try RootCommand.run(pf, ["-R", "-f", liveURL.path]) }
+                if resetPolicy { _ = try RootCommand.run(pf, ["-O", "-f", options.path]) }
+            } persist: {
+                if changesBoot { try RootDisk.write(Data(restored.utf8), to: rootURL, mode: 0o644) }
+                do { try RootDisk.save(disabled, to: RootDisk.stateURL) }
+                catch let stateError {
+                    if changesBoot {
+                        do { try RootDisk.write(Data(original.utf8), to: rootURL, mode: 0o644) }
+                        catch {
+                            throw FirewallFailure.command("Не удалось сохранить выключенное состояние: \(stateError.localizedDescription). "
+                                + "Не удалось восстановить загрузочные правила: \(error.localizedDescription)")
+                        }
+                    }
+                    throw stateError
+                }
+            } restoreLive: {
+                if resetPolicy { _ = try RootCommand.run(pf, ["-O", "-f", rollbackOptions.path]) }
+                if changesLive { _ = try RootCommand.run(pf, ["-R", "-f", rollbackURL.path]) }
+            }
+        } else {
+            try RootDisk.save(disabled, to: RootDisk.stateURL)
+        }
         if let token = state.pfToken { _ = try RootCommand.run(pf, ["-X", token], acceptFailure: true) }
-        state = PersistentFirewall(selectedCountry: state.selectedCountry)
+        state = disabled
         expectedRules = ""
-        try RootDisk.save(state, to: RootDisk.stateURL)
-    }
-
-    private func removeAttachment(_ rules: String) -> String {
-        rules.components(separatedBy: .newlines).filter {
-            !$0.hasPrefix("anchor \"\(FirewallRules.anchor)\"") && !$0.hasPrefix("load anchor \"\(FirewallRules.anchor)\"")
-        }.joined(separator: "\n")
     }
 }
