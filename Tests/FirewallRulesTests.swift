@@ -57,6 +57,62 @@ final class FirewallRulesTests: XCTestCase {
             rulesPath: "/etc/pf.anchors/com.melevate.ClaudeGuard"))
         XCTAssertThrowsError(try FirewallRules.removeManagedBlocks("# BEGIN ClaudeGuard\n" + original))
     }
+
+    func testRemovalDetachesOnlyGuardAndPreservesNeighboringFilters() {
+        let neighbors = """
+        scrub-anchor "com.apple/*"
+        anchor "com.apple/*"
+        anchor "com.melevate.ClaudeGuardOther"
+        block drop out on en0 all
+        """
+        let active = "anchor \"\(FirewallRules.anchor)\" quick\n" + neighbors
+        XCTAssertEqual(FirewallRules.removeLiveAttachment(active), neighbors)
+        XCTAssertEqual(FirewallRules.removeLiveAttachment(neighbors), neighbors)
+    }
+
+    func testRemovalRestoresLiveFilterAfterApplyOrPersistenceFailure() {
+        enum Failure: Error { case command }
+        for failAt in ["apply", "persist", "none"] {
+            var events: [String] = []
+            func step(_ name: String) throws {
+                events.append(name)
+                if failAt == name { throw Failure.command }
+            }
+            let operation = {
+                try FirewallRules.commitRemoval {
+                    try step("apply")
+                } persist: {
+                    try step("persist")
+                } restoreLive: {
+                    try step("restore")
+                }
+            }
+            switch failAt {
+            case "apply":
+                XCTAssertThrowsError(try operation())
+                XCTAssertEqual(events, ["apply", "restore"])
+            case "persist":
+                XCTAssertThrowsError(try operation())
+                XCTAssertEqual(events, ["apply", "persist", "restore"])
+            default:
+                XCTAssertNoThrow(try operation())
+                XCTAssertEqual(events, ["apply", "persist"])
+            }
+        }
+    }
+
+    func testRemovalReportsWhenRollbackAlsoFails() {
+        XCTAssertThrowsError(try FirewallRules.commitRemoval {
+            throw FirewallFailure.command("apply failed")
+        } persist: {
+            XCTFail("Must not persist after a live apply failure")
+        } restoreLive: {
+            throw FirewallFailure.command("rollback failed")
+        }) { error in
+            XCTAssertTrue(error.localizedDescription.contains("apply failed"))
+            XCTAssertTrue(error.localizedDescription.contains("rollback failed"))
+        }
+    }
     func testRecoveryBindsNewTunnelOnlyToApprovedServerAndPeers() throws {
         let approved = pin()
         let replacement = HappPin(serverID: approved.serverID, processID: 87, processBirth: 456,
