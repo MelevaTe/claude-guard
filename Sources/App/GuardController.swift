@@ -110,18 +110,21 @@ final class GuardController: ObservableObject {
     var canChangeProtection: Bool { state != .loading && !busy && !preview }
 
     var requiresAttention: Bool {
-        state != .loading && (state == .error || needsServerApproval || needsCountryReview || recoveryNeedsAttention)
+        state != .loading && (state == .error || needsServerApproval || needsCountryReview || recoveryNeedsAttention
+                             || recoveryIssue == .networkPolicyViolation)
     }
 
     var recoveryAdvice: String? {
         if needsServerApproval { return "В HAPP изменился сервер или его адреса. Подтвердите сервер в меню." }
         if needsCountryReview { return "Страна выхода не совпадает. Проверьте выбранный сервер в HAPP." }
+        if recoveryIssue == .networkPolicyViolation { return detail }
         if recoveryNeedsAttention, state != .error {
             switch recoveryIssue {
             case .networkUnavailable: return "Сеть долго не возвращается. Проверьте подключение."
             case .happUnavailable: return "HAPP долго не отвечает. Откройте HAPP и проверьте подключение."
             case .countryUnconfirmed: return "Страна долго не подтверждается. Проверьте сервер в HAPP."
             case .systemRequestFailed: return "Системный запрос не проходит. Запустите проверку защиты в меню."
+            case .networkPolicyViolation: return detail
             case nil: return "Восстановление затянулось. Проверьте подключение HAPP."
             }
         }
@@ -229,7 +232,7 @@ final class GuardController: ObservableObject {
         let active = protectionEnabled && trialDeadline == nil
         let hasProblem = active && (state == .blocked || state == .error || recoveryIssue == .systemRequestFailed)
         let now = Date()
-        let immediate = needsServerApproval || needsCountryReview
+        let immediate = needsServerApproval || needsCountryReview || recoveryIssue == .networkPolicyViolation
         let reason = state == .error ? detail : recoveryIssue?.message ?? detail
         let event = alertState.observe(hasProblem ? reason : nil, immediate: immediate, now: now)
         let prolonged = alertState.isProlonged(at: now)

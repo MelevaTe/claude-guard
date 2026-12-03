@@ -2,6 +2,24 @@ import XCTest
 @testable import GuardCore
 
 final class GuardStatusTests: XCTestCase {
+    func testSystemExitDistinguishesMismatchFromMissingEvidence() {
+        XCTAssertEqual(NetworkCheck.systemExit(country: "DE", expected: "DE").outcome, .confirmed)
+        XCTAssertEqual(NetworkCheck.systemExit(country: "NL", expected: "DE").outcome, .violation)
+        XCTAssertEqual(NetworkCheck.systemExit(country: nil, expected: "DE").outcome, .inconclusive)
+    }
+
+    func testOnlyConfirmedViolationsTriggerTheNetworkPolicy() {
+        let incomplete = [NetworkCheckOutcome.timedOut, .unavailable, .notApplicable, .inconclusive, .confirmed]
+            .map { NetworkCheck(title: "Probe", result: "", outcome: $0) }
+        XCTAssertNil(NetworkCheck.violation(in: incomplete))
+        let direct = NetworkCheck(title: "IPv4", result: "TCP connected", outcome: .violation)
+        XCTAssertEqual(NetworkCheck.violation(in: incomplete + [direct])?.title, direct.title)
+    }
+
+    func testNetworkCheckRemainsDecodableWithoutAnOutcome() throws {
+        let legacy = Data(#"{"title":"IPv4","result":"Unavailable","passed":false}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(NetworkCheck.self, from: legacy).outcome)
+    }
     func testProtectionRequiresActiveIntentVerifiedRulesAndFreshCountry() {
         let now = Date(timeIntervalSinceReferenceDate: 100)
         var status = FirewallStatus(mode: .allowed, enabled: true, reason: "", country: "DE",

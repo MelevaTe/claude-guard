@@ -19,18 +19,20 @@ enum NetworkSelfCheck {
                 "--fail", "--connect-timeout", "3", "--max-time", "5", "https://api.country.is/"
             ])
             let evidence = CountryEvidence.decode(provider: "country.is", status: 200, data: Data(response.utf8))
-            let result = evidence.country.map { $0 == expectedCountry ? "Подтверждено · \(CountryCatalog.name($0))" : "Обнаружена страна \(CountryCatalog.name($0))" }
-            return NetworkCheck(title: title, result: result ?? "Ответ не подтвердил страну",
-                                passed: evidence.country == expectedCountry)
+            return .systemExit(country: evidence.country, expected: expectedCountry)
+        } catch FirewallFailure.process(exitCode: 28, message: _) {
+            return NetworkCheck(title: title, result: "Истекло время системного запроса", outcome: .timedOut)
         } catch {
-            return NetworkCheck(title: title, result: "Системный запрос не прошёл", passed: false)
+            return NetworkCheck(title: title, result: "Системный запрос не прошёл", outcome: .unavailable)
         }
     }
 
     private static func checkDirect(_ probe: (family: String, host: String, label: String)) -> NetworkCheck {
         let v6 = probe.family == "inet6"
         let title = v6 ? "Прямой IPv6" : "Прямой IPv4"
-        let routes = (try? RootCommand.run("/usr/sbin/netstat", ["-rn", "-f", probe.family])) ?? ""
+        guard let routes = try? RootCommand.run("/usr/sbin/netstat", ["-rn", "-f", probe.family]) else {
+            return NetworkCheck(title: title, result: "Не удалось прочитать маршруты", outcome: .unavailable)
+        }
         let interfaces = Set(routes.split(whereSeparator: \.isNewline).compactMap { line -> String? in
             let fields = line.split(whereSeparator: \.isWhitespace)
             guard fields.count >= 4, fields[0] == "default" else { return nil }
@@ -40,7 +42,7 @@ enum NetworkSelfCheck {
             return name
         })
         guard !interfaces.isEmpty else {
-            return NetworkCheck(title: title, result: "Не проверено · нет подходящего маршрута")
+            return NetworkCheck(title: title, result: "Не проверено · нет подходящего маршрута", outcome: .notApplicable)
         }
         var blocked = 0
         for interface in interfaces.sorted() {
@@ -48,13 +50,13 @@ enum NetworkSelfCheck {
             do {
                 _ = try RootCommand.run("/usr/bin/nc", [v6 ? "-6" : "-4", "-n", "-z", "-G", "1",
                                                         "-b", interface, probe.host, "443"])
-                return NetworkCheck(title: title, result: "Прямое соединение прошло через \(interface)")
+                return NetworkCheck(title: title, result: "Прямое соединение прошло через \(interface)", outcome: .violation)
             } catch {
                 if let after = packets(probe.label), after > before { blocked += 1 }
             }
         }
         let result = blocked == interfaces.count ? "Заблокирован PF" : "Не удалось подтвердить блокировку PF"
-        return NetworkCheck(title: title, result: result)
+        return NetworkCheck(title: title, result: result, outcome: blocked == interfaces.count ? .confirmed : .inconclusive)
     }
 
     private static func packets(_ label: String) -> UInt64? {
@@ -91,7 +93,7 @@ enum NetworkSelfCheck {
         guard captures.allSatisfy({ $0.0.isRunning }) else {
             for (process, _) in captures where process.isRunning { process.terminate() }
             stop.cancel()
-            return NetworkCheck(title: title, result: "Не проверено · захват DNS недоступен")
+            return NetworkCheck(title: title, result: "Не проверено · захват DNS недоступен", outcome: .unavailable)
         }
         let lookup = Process()
         lookup.executableURL = URL(fileURLWithPath: "/usr/bin/dscacheutil")
@@ -107,12 +109,13 @@ enum NetworkSelfCheck {
         stop.cancel()
         if lookup.isRunning { lookup.terminate() }
         if observations[1] {
-            return NetworkCheck(title: title, result: "Открытый DNS-запрос замечен вне туннеля HAPP")
+            // A capture on the outbound path does not prove delivery after PF.
+            return NetworkCheck(title: title, result: "DNS замечен вне туннеля · доставка не подтверждена", outcome: .inconclusive)
         }
         if observations[0] {
-            return NetworkCheck(title: title, result: "Запрос замечен только в туннеле HAPP")
+            return NetworkCheck(title: title, result: "Запрос замечен только в туннеле HAPP", outcome: .confirmed)
         }
-        return NetworkCheck(title: title, result: "Не проверено · открытый DNS-запрос не виден")
+        return NetworkCheck(title: title, result: "Не проверено · открытый DNS-запрос не виден", outcome: .inconclusive)
     }
 
     private static func dnsCapture(filter: String) -> (Process, Pipe) {

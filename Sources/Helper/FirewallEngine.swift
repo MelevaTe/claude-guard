@@ -120,8 +120,15 @@ actor FirewallEngine {
         }
         let snapshot = revision
         let results = await NetworkSelfCheck.run(tunnel: pin.tunnelInterface, expectedCountry: selectedCountry)
-        guard snapshot == revision, value.mode == .allowed, (try? firewall.verified()) == true else {
+        guard snapshot == revision, value.mode == .allowed else {
             return diagnosticResult([NetworkCheck(title: "Сетевая проверка", result: "Сеть или защита изменились. Повторите проверку")])
+        }
+        if let violation = NetworkCheck.violation(in: results) {
+            blockForNetworkViolation(violation)
+            return diagnosticResult(results)
+        }
+        guard (try? firewall.verified()) == true else {
+            return diagnosticResult([NetworkCheck(title: "Сетевая проверка", result: "Не удалось подтвердить актуальные правила PF")])
         }
         if let system = results.first { recordSystemCheck(system) }
         return diagnosticResult(results)
@@ -491,17 +498,28 @@ actor FirewallEngine {
         let current = revision
         Task {
             let result = await Task.detached { NetworkSelfCheck.systemExit(expectedCountry: expected) }.value
-            guard current == revision, value.mode == .allowed, value.activity == nil else { return }
+            guard current == revision, value.mode == .allowed else { return }
+            if result.outcome == .violation {
+                blockForNetworkViolation(result)
+                return
+            }
+            guard value.activity == nil else { return }
             recordSystemCheck(result)
         }
     }
 
     private func recordSystemCheck(_ result: NetworkCheck) {
-        if result.passed == false {
+        if result.outcome == .timedOut || result.outcome == .unavailable || result.outcome == .inconclusive {
             setRecoveryIssue(.systemRequestFailed, detail: result.result)
-        } else if result.passed == true, value.recoveryIssue == .systemRequestFailed {
+        } else if result.outcome == .confirmed, value.recoveryIssue == .systemRequestFailed {
             value.recoveryIssue = nil
         }
+    }
+
+    private func blockForNetworkViolation(_ result: NetworkCheck) {
+        lock("Доступ заблокирован · \(result.result)", automatic: false)
+        guard stored.enabled else { return }
+        setRecoveryIssue(.networkPolicyViolation, detail: result.title + ": " + result.result)
     }
 
     private func setRecoveryIssue(_ issue: FirewallRecoveryIssue, detail: String) {
@@ -565,6 +583,7 @@ actor FirewallEngine {
         nextCountryCheck = Date().addingTimeInterval(HealthTiming.retryDelay(attempt: failures))
     }
     private func lock(_ reason: String, automatic: Bool, activity: FirewallActivity? = nil) {
+        if value.mode == .locked && value.recoveryIssue == .networkPolicyViolation { return }
         revision = UUID(); recoveryWanted = automatic; expiryTask?.cancel()
         nextCountryCheck = Date().addingTimeInterval(2)
         guard stored.enabled, let pin = stored.pin else { return }
