@@ -258,6 +258,8 @@ actor FirewallEngine {
         do {
             guard try firewall.verified() else { throw FirewallFailure.command("Нет подтверждённых правил firewall") }
         } catch {
+            value = FirewallStatus(mode: .error, enabled: true,
+                                   reason: "Не удалось подтвердить правила защиты", rulesVerified: false)
             guard Date() >= nextRepair, let pin = stored.pin else { return }
             nextRepair = Date().addingTimeInterval(5)
             journal.record("firewall_changed", error.localizedDescription)
