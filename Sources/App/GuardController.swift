@@ -61,7 +61,7 @@ final class GuardController: ObservableObject {
                 if HelperInstaller.exists && (!self.busy || self.startingTrial) {
                     let revision = self.statusRevision
                     do {
-                        let status = try await self.client.call("status")
+                        let status = try await self.client.call(.status)
                         if self.statusRevision == revision, !self.busy || status.trialDeadline != nil {
                             self.apply(status)
                         }
@@ -185,7 +185,7 @@ final class GuardController: ObservableObject {
 
     private func apply(_ status: FirewallStatus) {
         lastStatus = Date()
-        if status.mode != .checking { protectionStatusUncertain = false }
+        if status.mode != .checking, protectionStatusUncertain { protectionStatusUncertain = false }
         let target = status.selectedCountry ?? CountryCatalog.defaultCode
         if target != selectedCountry {
             selectedCountry = target
@@ -249,7 +249,7 @@ final class GuardController: ObservableObject {
         statusRevision = UUID()
         defer { busy = false }
         if !HelperInstaller.exists { try HelperInstaller.install() }
-        let status = try await client.call("select-country", country: code)
+        let status = try await client.call(.selectCountry(code))
         apply(status)
         guard status.selectedCountry == code else { throw GuardError.unavailable(status.reason) }
     }
@@ -374,7 +374,7 @@ final class GuardController: ObservableObject {
                 activity = .checkingCountry
                 recoveryIssue = nil
                 detail = "Проверяем страну выхода через HAPP"
-                await runProtectionCommand(trial ? "trial-45" : "enable")
+                await runProtectionCommand(trial ? .trial45 : .enable)
             } catch {
                 showNotice(error.localizedDescription)
             }
@@ -408,7 +408,7 @@ final class GuardController: ObservableObject {
         statusRevision = UUID()
         Task {
             defer { busy = false }
-            await runProtectionCommand("approve-happ-server", candidateID: candidate.id)
+            await runProtectionCommand(.approveHappServer(candidate.id))
             if needsServerApproval {
                 showNotice("Кандидат HAPP изменился или устарел. Откройте подтверждение заново.")
             }
@@ -421,7 +421,7 @@ final class GuardController: ObservableObject {
         Task {
             defer { checkingNetwork = false }
             do {
-                let snapshot = try await client.call("check-network")
+                let snapshot = try await client.call(.checkNetwork)
                 guard let checks = snapshot.networkChecks else {
                     showNotice("Обновите фоновую службу для сетевой проверки.")
                     return
@@ -438,7 +438,7 @@ final class GuardController: ObservableObject {
     func copyDiagnostics() {
         Task {
             do {
-                let snapshot = try await client.call("diagnostics")
+                let snapshot = try await client.call(.diagnostics)
                 let text = "Claude Guard " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
                     + "\n" + ISO8601DateFormatter().string(from: Date()) + "\n" + snapshot.reason
                 NSPasteboard.general.clearContents()
@@ -463,15 +463,15 @@ final class GuardController: ObservableObject {
         statusRevision = UUID()
         Task {
             defer { busy = false }
-            await runProtectionCommand("disable")
+            await runProtectionCommand(.disable)
         }
     }
 
-    private func runProtectionCommand(_ action: String, candidateID: UUID? = nil) async {
+    private func runProtectionCommand(_ request: FirewallRequest) async {
         defer { statusRevision = UUID() }
         do {
             let status = try await ProtectionCommand.resolve(send: {
-                try await client.call(action, candidateID: candidateID)
+                try await client.call(request)
             }, refreshing: {
                 statusRevision = UUID()
                 startingTrial = false
@@ -479,7 +479,7 @@ final class GuardController: ObservableObject {
                 state = .loading
                 detail = "Уточняем результат команды…"
             }, readStatus: {
-                try await client.call("status")
+                try await client.call(.status)
             })
             apply(status)
         } catch {

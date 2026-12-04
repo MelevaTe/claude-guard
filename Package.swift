@@ -14,13 +14,13 @@ let package = Package(
             path: "Sources",
             exclude: [
                 "Support",
-                "App/ApplicationMain.swift", "App/CountrySettingsView.swift", "App/FirewallClient.swift",
+                "App/ApplicationMain.swift", "App/CountrySettingsView.swift",
                 "App/GuardArtwork.swift", "App/GuardController.swift", "App/GuardEmblem.swift",
                 "App/GuardNotifications.swift", "App/GuardView.swift", "App/HelperInstaller.swift",
                 "Helper/FirewallService.swift", "Helper/HelperMain.swift", "Helper/PowerObserver.swift",
                 "Helper/RootNetworkObserver.swift"
             ],
-            sources: ["Core", "IPC", "Helper", "App/HappMonitor.swift"]
+            sources: ["Core", "IPC", "Helper", "App/FirewallClient.swift", "App/HappMonitor.swift"]
         ),
         .testTarget(name: "GuardCoreTests", dependencies: ["GuardCore"], path: "Tests")
     ]

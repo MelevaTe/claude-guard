@@ -260,22 +260,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 struct GuardApplication {
     @MainActor
     static func main() {
-        if let option = CommandLine.arguments.dropFirst().first,
-           ["--select-country", "--check-network", "--diagnostics", "--status", "--trial", "--trial-45", "--test-health-failure", "--test-health-expiry", "--enable", "--disable", "--install-helper"].contains(option) {
-            Task { @MainActor in
-                do {
-                    if option == "--install-helper" { try HelperInstaller.install(); print("Helper installed"); exit(0) }
-                    let client = FirewallClient()
-                    let value = try await client.call(String(option.dropFirst(2)), country: CommandLine.arguments.dropFirst(2).first)
-                    print(String(decoding: try JSONEncoder().encode(value), as: UTF8.self))
-                    exit(value.mode == .error ? 1 : 0)
-                } catch { fputs(error.localizedDescription + "\n", stderr); exit(1) }
+        do {
+            let arguments = CommandLine.arguments.dropFirst()
+            if let option = arguments.first {
+                if option == "--install-helper" {
+                    try HelperInstaller.install()
+                    print("Helper installed")
+                    exit(0)
+                }
+                if let request = try FirewallRequest(cliOption: option, argument: arguments.dropFirst().first) {
+                    Task { @MainActor in
+                        do {
+                            let value = try await FirewallClient().call(request)
+                            print(String(decoding: try JSONEncoder().encode(value), as: UTF8.self))
+                            exit(value.mode == .error ? 1 : 0)
+                        } catch { exitWithError(error) }
+                    }
+                    dispatchMain()
+                }
             }
-            dispatchMain()
-        }
+        } catch { exitWithError(error) }
         let application = NSApplication.shared
         let delegate = AppDelegate()
         application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
+    }
+
+    private static func exitWithError(_ error: Error) -> Never {
+        fputs(error.localizedDescription + "\n", stderr)
+        exit(1)
     }
 }
