@@ -8,9 +8,14 @@ enum RootDisk {
     // Keep this inode across uninstall so old watchdogs and newly started helpers
     // always coordinate on the same lock.
     private static let operationLock = URL(fileURLWithPath: "/private/var/run/com.melevate.ClaudeGuard.pf.lock")
+    private static let installationLock = URL(fileURLWithPath: "/private/var/run/com.melevate.ClaudeGuard.install.lock")
 
     static func withPFOperation<T>(_ operation: () throws -> T) throws -> T {
         try PFOperationLock.withLock(at: operationLock, operation)
+    }
+
+    static func withInstallation<T>(_ operation: () throws -> T) throws -> T {
+        try PFOperationLock.withLock(at: installationLock, operation)
     }
 
     static func write(_ data: Data, to destination: URL, mode: Int = 0o600) throws {

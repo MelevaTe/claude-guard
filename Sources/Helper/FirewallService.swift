@@ -4,9 +4,12 @@ import Security
 final class FirewallService: NSObject, NSXPCListenerDelegate, FirewallControl {
     private let installation: HelperInstallation
     private let engine: FirewallEngine
-    private var connections = [NSXPCConnection]()
 
-    init(installation: HelperInstallation, engine: FirewallEngine) {
+    init(installation: HelperInstallation, engine: FirewallEngine) throws {
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(installation.clientRequirement as CFString, [], &requirement) == errSecSuccess else {
+            throw FirewallFailure.command("Требование к подписи клиента XPC повреждено")
+        }
         self.installation = installation; self.engine = engine
     }
     func selectCountry(_ code: String, reply: @escaping (Data) -> Void) { Task { reply(await engine.selectCountry(code)) } }
@@ -30,21 +33,12 @@ final class FirewallService: NSObject, NSXPCListenerDelegate, FirewallControl {
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         if connection.effectiveUserIdentifier != 0 {
-            guard connection.effectiveUserIdentifier == installation.uid, trusted(connection.processIdentifier) else { return false }
+            guard connection.effectiveUserIdentifier == installation.uid else { return false }
+            connection.setCodeSigningRequirement(installation.clientRequirement)
         }
         connection.exportedInterface = NSXPCInterface(with: FirewallControl.self)
         connection.exportedObject = self
-        connections.append(connection)
         connection.resume()
         return true
-    }
-
-    private func trusted(_ pid: pid_t) -> Bool {
-        var code: SecCode?
-        var requirement: SecRequirement?
-        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid as String: NSNumber(value: pid)] as CFDictionary, [], &code) == errSecSuccess,
-              let code,
-              SecRequirementCreateWithString(installation.clientRequirement as CFString, [], &requirement) == errSecSuccess else { return false }
-        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
     }
 }

@@ -72,7 +72,7 @@ struct HelperMain {
         }
         let installation = try RootDisk.load(HelperInstallation.self, from: RootDisk.installationURL)
         let engine = FirewallEngine(installation: installation)
-        let service = FirewallService(installation: installation, engine: engine)
+        let service = try FirewallService(installation: installation, engine: engine)
         let listener = NSXPCListener(machServiceName: FirewallConstants.service)
         listener.delegate = service
         let observer = RootNetworkObserver { detail in Task { await engine.networkChanged(detail) } }
