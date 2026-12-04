@@ -23,6 +23,11 @@ jobs:
         run: swift test
       - name: Check diagnostic scripts
         run: python3 -m compileall -q Diagnostics
+      - name: Check SMAppService prototype
+        run: |
+          bash -n Tools/build_smappservice_probe.sh
+          swiftc -typecheck Tools/SMAppServiceProbe.swift
+          swiftc -typecheck -D PROBE_DAEMON Tools/SMAppServiceProbe.swift
       - name: Build unsigned Release
         run: |
           xcodebuild -project ClaudeGuard.xcodeproj -scheme ClaudeGuard \
