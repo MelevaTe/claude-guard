@@ -50,7 +50,7 @@ xcodebuild -project ClaudeGuard.xcodeproj -scheme ClaudeGuard \
 
 | Среда | Что проверено |
 | --- | --- |
-| macOS 27.2.1 (26B131), Apple Silicon `arm64`, Xcode 27.2 (27B52) | Swift-тесты и Release-сборка `arm64` из чистого checkout. Установленные подписанные Guard 0.4.14 и служба 20 отвечают по XPC. Версия HAPP на этом Mac — 4.5.4. |
+| macOS 27.2.1 (26B131), Apple Silicon `arm64`, Xcode 27.2 (27B52) | Swift-тесты и универсальная Release-сборка `arm64` и `x86_64` из чистого checkout. Установленные подписанные Guard 0.4.14 и служба 20 отвечают по XPC. Версия HAPP на этом Mac — 4.5.4. |
 | GitHub Actions `macos-26-intel`, Xcode 26.6 (17F113) | Тесты на Intel и кросс-сборка Release `arm64` без подписи. |
 
 Минимальный deployment target — macOS 13. Работа установленной защиты на Intel, macOS 13 и с другими версиями HAPP этой проверкой не покрыта. Живые сетевые проверки перечислены ниже.
