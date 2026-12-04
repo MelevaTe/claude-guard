@@ -42,7 +42,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         } else {
             // Own dismissal so AppKit and the status button cannot toggle the same click.
             popover.behavior = .applicationDefined
-            popover.animates = true
             popover.delegate = self
             popover.contentViewController = hosting
             popover.contentSize = hosting.view.fittingSize
@@ -123,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             previewWindow.makeKeyAndOrderFront(nil)
         } else if let button = item?.button, button.window != nil {
             controller.prepareForDisplay()
+            popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             popover.show(relativeTo: button.bounds, of: button,
                          preferredEdge: button.isFlipped ? .maxY : .minY)
             // Apply the key-window appearance as the animation starts.
@@ -188,10 +188,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private func showDialog(_ dialog: GuardDialog) {
         let title = dialog.title
         if let existing = dialogWindows[title] {
-            if case .network = dialog {
+            switch dialog {
+            case .network, .diagnostics:
                 let content = makeDialogContent(dialog, window: existing)
                 existing.contentViewController = content
                 existing.setContentSize(content.view.fittingSize)
+            default: break
             }
             NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
@@ -251,8 +253,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow else { return }
+        guard let window = notification.object as? NSWindow, dialogWindows[window.title] === window else { return }
         dialogWindows.removeValue(forKey: window.title)
+        guard window.isKeyWindow else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, NSApp.isActive, NSApp.keyWindow == nil else { return }
+            if let dialog = NSApp.orderedWindows.first(where: { self.dialogWindows[$0.title] === $0 }) {
+                dialog.makeKeyAndOrderFront(nil)
+            } else if let previewWindow = self.previewWindow, previewWindow.isVisible {
+                previewWindow.makeKey()
+            } else if self.popover.isShown {
+                self.popover.contentViewController?.view.window?.makeKey()
+            }
+        }
     }
 }
 

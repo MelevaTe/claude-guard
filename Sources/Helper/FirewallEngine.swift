@@ -85,8 +85,10 @@ actor FirewallEngine {
             snapshot.reason = issue
             snapshot.activity = nil
         }
-        snapshot.recentEvents = journal.recent()
-        snapshot.recentIncidents = journal.recentIncidents()
+        let events = journal.read()
+        snapshot.recentEvents = Array(events.reversed().lazy.compactMap(\.notice).prefix(6))
+        snapshot.recentIncidents = GuardIncident.group(events)
+        snapshot.lastTrial = GuardTrialSummary.latest(in: events)
         snapshot.helperRevision = FirewallConstants.helperRevision
         snapshot.trialDeadline = stored.trialDeadline
         if snapshot.mode == .locked, snapshot.needsServerApproval == true,
@@ -210,8 +212,11 @@ actor FirewallEngine {
                 try environment.saveState(stored)
                 mutated = true
                 try firewall.installLocked(pin: approved, state: &stored)
+                if let id = stored.trialID {
+                    journal.record("trial_started", "Таймер запущен, прямой выход заблокирован",
+                                   trial: TrialEvent(id: id, stage: .started), date: environment.now)
+                }
             }), mutated else { return status() }
-            if trial { journal.record("trial_started", "Таймер запущен, прямой выход заблокирован") }
             value.mode = .locked
             value.enabled = true
             value.rulesVerified = true
@@ -324,10 +329,11 @@ actor FirewallEngine {
                     guard disk.isExpiredTrial(expiredTrial, now: environment.now) else { return }
                 }
                 cancelRecovery()
-                let wasTrial = stored.trialID != nil
+                let trial = stored.trialID.map { TrialEvent(id: $0, stage: expiredTrial == nil ? .manual : .timer) }
                 try firewall.disable(state: &stored)
                 markDisabled()
-                journal.record(wasTrial ? "trial_ended" : "disabled", "Правила Claude Guard сняты")
+                journal.record(trial == nil ? "disabled" : "trial_ended", "Правила Claude Guard сняты",
+                               trial: trial, date: environment.now)
             }
         } catch { failed(error) }
         return status()
@@ -539,6 +545,10 @@ actor FirewallEngine {
                 try environment.saveState(stored)
             }
             try firewall.setAccess(pin: pin, allowed: true)
+            let trial = stored.trialID.map { TrialEvent(id: $0, stage: restored ? .restored : .admitted) }
+            journal.record(restored ? "restored" : "allowed",
+                           "Два подтверждения \(selectedCountry); \(pin.peers.count) адресов VPN, \(pin.tunnelInterface)",
+                           trial: trial, date: environment.now)
         }) else { return }
         failures = 0
         recoveryWanted = true
@@ -550,7 +560,6 @@ actor FirewallEngine {
         value = FirewallStatus(mode: .allowed, enabled: true, reason: "HAPP работает · прямой выход заблокирован",
                                country: selectedCountry, checkedAt: checkedAt, rulesVerified: true)
         armExpiry(checkedAt)
-        journal.record(restored ? "restored" : "allowed", "Два подтверждения \(selectedCountry); \(pin.peers.count) адресов VPN, \(pin.tunnelInterface)")
         verifySystemExit()
     }
 

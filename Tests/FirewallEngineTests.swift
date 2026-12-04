@@ -104,6 +104,26 @@ private actor SuspendedCountryReply {
 }
 
 final class FirewallEngineTests: XCTestCase {
+    func testCompletedTrialIncludesAdmissionAndTimerOutcome() async throws {
+        let scenario = EngineScenario(pin: pin(), enabled: false)
+        let engine = await makeEngine(scenario)
+        let start = scenario.now
+        scenario.verify = { [unowned scenario] request, _ in
+            if request == 2 { scenario.now.addTimeInterval(2) }
+        }
+        let active = try decode(await engine.enable(trial: true, trialSeconds: 45))
+        XCTAssertEqual(active.mode, .allowed)
+        XCTAssertNil(active.lastTrial)
+        scenario.now = start.addingTimeInterval(45)
+        let end = try decode(await engine.expireTrial(scenario.launchedTrial))
+        let result = try XCTUnwrap(end.lastTrial)
+        XCTAssertEqual(end.mode, .off)
+        XCTAssertEqual(result.startedAt, start)
+        XCTAssertEqual(result.admittedAt, start.addingTimeInterval(2))
+        XCTAssertEqual(result.duration, 45)
+        XCTAssertEqual(result.ending, .timer)
+    }
+
     func testServiceRechecksTrialAfterItWaitsForPFOperation() async throws {
         let original = pin()
         let scenario = EngineScenario(pin: original, enabled: true)

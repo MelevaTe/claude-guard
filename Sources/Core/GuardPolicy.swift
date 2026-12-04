@@ -55,6 +55,7 @@ struct GuardEvent: Codable {
     let date: Date
     let event: String
     let detail: String
+    var trial: TrialEvent? = nil
 
     private static let messages = [
         "boot_locked": "Служба запустилась. Доступ ждёт проверки",
@@ -101,6 +102,95 @@ struct GuardEvent: Codable {
         case "locked": return "Интернет заблокирован"
         default: return nil
         }
+    }
+}
+
+struct TrialEvent: Codable {
+    enum Stage: String, Codable {
+        case started, admitted, restored, timer, watchdog, manual
+
+        var ending: GuardTrialSummary.Ending? {
+            switch self {
+            case .timer: return .timer
+            case .watchdog: return .watchdog
+            case .manual: return .manual
+            case .started, .admitted, .restored: return nil
+            }
+        }
+    }
+
+    let id: UUID
+    let stage: Stage
+}
+
+struct GuardTrialSummary: Codable, Equatable {
+    enum Ending: String, Codable {
+        case timer, watchdog, manual
+
+        var message: String {
+            switch self {
+            case .timer: return "Таймер службы снял правила"
+            case .watchdog: return "Независимый таймер снял правила"
+            case .manual: return "Правила сняты по команде пользователя"
+            }
+        }
+    }
+
+    let startedAt: Date?
+    let endedAt: Date
+    let admittedAt: Date?
+    let restoredAt: Date?
+    let ending: Ending
+
+    var duration: Int? { startedAt.map { elapsed(from: $0, to: endedAt) } }
+
+    private func elapsed(from start: Date, to end: Date) -> Int {
+        max(0, Int(end.timeIntervalSince(start).rounded()))
+    }
+
+    var outcomeLines: [String] {
+        var lines = [ending.message]
+        if let duration { lines.append("Длительность: \(duration) с") }
+        if let admittedAt {
+            lines.append(startedAt.map { "Выход подтверждён через \(elapsed(from: $0, to: admittedAt)) с" }
+                         ?? "Выход подтверждён")
+        } else if startedAt != nil {
+            lines.append("Подтверждённый выход за время пробы не зафиксирован")
+        }
+        if let restoredAt {
+            lines.append(startedAt.map { "Доступ восстановлен через \(elapsed(from: $0, to: restoredAt)) с" }
+                         ?? "Доступ восстановлен")
+        }
+        return lines
+    }
+
+    static func latest(in events: [GuardEvent]) -> Self? {
+        guard let index = events.lastIndex(where: { $0.trial?.stage.ending != nil }),
+              let trial = events[index].trial, let ending = trial.stage.ending else { return nil }
+        let history = events[..<index].filter { $0.trial?.id == trial.id }
+        let started = history.first { $0.trial?.stage == .started }
+        let admitted = history.first { $0.trial?.stage == .admitted || $0.trial?.stage == .restored }
+        let restored = history.last { $0.trial?.stage == .restored }
+        return Self(startedAt: started?.date, endedAt: events[index].date, admittedAt: admitted?.date,
+                    restoredAt: restored?.date, ending: ending)
+    }
+}
+
+enum GuardPublicReport {
+    // Take typed, allowlisted values only. Raw diagnostic output never enters this report.
+    static func make(appVersion: String, status: FirewallStatus) -> String {
+        let mode: String
+        switch status.mode {
+        case .off: mode = "Выключена"
+        case .checking: mode = "Идёт проверка"
+        case .allowed: mode = "Выход подтверждён"
+        case .locked: mode = "Доступ заблокирован"
+        case .error: mode = "Ошибка проверки защиты"
+        }
+        var report = ["Claude Guard \(appVersion)", "Защита: \(mode)"]
+        if let revision = status.helperRevision { report.append("Ревизия службы: \(revision)") }
+        if let trial = status.lastTrial { report += ["", "Последняя проба"] + trial.outcomeLines }
+        return report.joined(separator: "\n")
     }
 }
 

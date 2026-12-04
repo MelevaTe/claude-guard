@@ -8,6 +8,7 @@ struct GuardView: View {
     @ObservedObject var controller: GuardController
     let showDialog: (GuardDialog) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     private var isChecking: Bool {
         controller.state == .loading || controller.state == .checking || controller.activity == .checkingCountry
     }
@@ -27,7 +28,7 @@ struct GuardView: View {
             }
         }
         .font(.system(size: 12.5))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(contrast == .increased ? .primary : .secondary)
         .fixedSize(horizontal: false, vertical: true)
         .multilineTextAlignment(.center)
         .frame(minHeight: 18)
@@ -39,7 +40,7 @@ struct GuardView: View {
             HStack {
                 Text("Claude Guard")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(contrast == .increased ? .primary : .secondary)
                 Spacer()
                 options
             }
@@ -145,7 +146,7 @@ struct GuardView: View {
                 Button("Проверить защиту…") { controller.checkNetwork() }
                     .disabled(controller.checkingNetwork || controller.busy)
                 Button("Последние события…") { showDialog(.events) }
-                Button("Скопировать диагностику") { controller.copyDiagnostics() }
+                Button("Диагностика…") { controller.showDiagnosticsReport() }
                 Divider()
                 Button("Удалить службу…") { controller.remove() }
                 Divider()
@@ -228,6 +229,7 @@ struct GuardView: View {
 enum GuardDialog {
     case country
     case events
+    case diagnostics(String)
     case network([NetworkCheck])
     case confirmation(title: String, message: String, button: String, role: ButtonRole?, action: () -> Void)
 
@@ -235,6 +237,7 @@ enum GuardDialog {
         switch self {
         case .country: return "Выбор страны"
         case .events: return "Последние события"
+        case .diagnostics: return "Диагностика"
         case .network: return "Проверка защиты"
         case let .confirmation(title, _, _, _, _): return title
         }
@@ -247,6 +250,22 @@ enum GuardDialog {
             CountrySettingsView(controller: controller, close: close)
         case .events:
             RecentGuardEvents(controller: controller, close: close)
+        case let .diagnostics(report):
+            VStack(alignment: .leading, spacing: 14) {
+                Text(report)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Скопировать краткий отчёт") { controller.copyReport(report); close() }
+                Button("Скопировать полную диагностику…") { controller.confirmFullDiagnostics() }
+                HStack {
+                    Spacer()
+                    Button("Готово", action: close)
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
+            .padding(22)
+            .frame(width: 350)
         case let .network(checks):
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(checks.indices, id: \.self) { index in
@@ -290,6 +309,17 @@ private struct RecentGuardEvents: View {
         VStack(alignment: .leading, spacing: 15) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let trial = controller.lastTrial {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Последняя проба").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+                            if let started = trial.startedAt {
+                                Text("Начало: \(started.formatted(date: .abbreviated, time: .standard))")
+                            }
+                            Text("Завершение: \(trial.endedAt.formatted(date: .abbreviated, time: .standard))")
+                            ForEach(trial.outcomeLines, id: \.self) { Text($0) }
+                        }
+                        Divider()
+                    }
                     if controller.recentIncidents.isEmpty {
                         Text("Событий пока нет").foregroundStyle(.secondary)
                     }

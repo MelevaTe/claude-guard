@@ -14,6 +14,7 @@ final class GuardController: ObservableObject {
     @Published private(set) var lastCheck: Date?
     @Published private(set) var selectedCountry = CountryCatalog.defaultCode
     @Published private(set) var recentIncidents: [GuardIncident] = []
+    @Published private(set) var lastTrial: GuardTrialSummary?
     @Published private(set) var needsServerApproval = false
     @Published private var serverApproval: HappApprovalCandidate?
     @Published private(set) var needsCountryReview = false
@@ -207,6 +208,7 @@ final class GuardController: ObservableObject {
             GuardIncident(date: $0.date, title: $0.message)
         }
         if recentIncidents != incidents { recentIncidents = incidents }
+        if lastTrial != status.lastTrial { lastTrial = status.lastTrial }
         let outdated = (status.helperRevision ?? 0) < FirewallConstants.helperRevision
         if helperNeedsUpdate != outdated { helperNeedsUpdate = outdated }
         let approval = status.needsServerApproval == true
@@ -435,16 +437,53 @@ final class GuardController: ObservableObject {
         }
     }
 
-    func copyDiagnostics() {
+    func showDiagnosticsReport() {
+        Task {
+            do {
+                let status: FirewallStatus
+                if preview {
+                    status = FirewallStatus(mode: .off, enabled: false, reason: "", rulesVerified: false,
+                                            lastTrial: lastTrial)
+                } else {
+                    status = try await client.call(.status)
+                }
+                let text = GuardPublicReport.make(appVersion: appVersion, status: status)
+                presentDialog?(.diagnostics(text))
+            } catch { showNotice("Не удалось получить состояние защиты") }
+        }
+    }
+
+    func copyReport(_ report: String) {
+        do {
+            try copyToPasteboard(report)
+            showNotice("Краткий отчёт скопирован")
+        } catch { showNotice(error.localizedDescription) }
+    }
+
+    func confirmFullDiagnostics() {
+        presentDialog?(.confirmation(title: "Скопировать полную диагностику?",
+                                     message: "Она может содержать сетевые адреса и записи журнала. Проверьте содержимое перед отправкой.",
+                                     button: "Скопировать", role: nil, action: { [weak self] in
+            self?.copyDiagnostics()
+        }))
+    }
+
+    private var appVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
+
+    private func copyToPasteboard(_ text: String) throws {
+        NSPasteboard.general.clearContents()
+        guard NSPasteboard.general.setString(text, forType: .string) else {
+            throw GuardError.unavailable("Не удалось скопировать")
+        }
+    }
+
+    private func copyDiagnostics() {
         Task {
             do {
                 let snapshot = try await client.call(.diagnostics)
-                let text = "Claude Guard " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+                let text = "Claude Guard " + appVersion
                     + "\n" + ISO8601DateFormatter().string(from: Date()) + "\n" + snapshot.reason
-                NSPasteboard.general.clearContents()
-                guard NSPasteboard.general.setString(text, forType: .string) else {
-                    throw GuardError.unavailable("Не удалось скопировать диагностику")
-                }
+                try copyToPasteboard(text)
                 showNotice("Диагностика скопирована")
             } catch { showNotice("Не удалось получить диагностику") }
         }
@@ -507,6 +546,7 @@ final class GuardController: ObservableObject {
             recoveryIssue = nil
             trialDeadline = nil
             recentIncidents = []
+            lastTrial = nil
             needsServerApproval = false
             serverApproval = nil
             needsCountryReview = false

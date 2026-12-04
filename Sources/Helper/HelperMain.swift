@@ -50,7 +50,8 @@ struct HelperMain {
                 try RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL)
             }, disable: { state in
                 try PFController().disable(state: &state)
-                GuardJournal().record("trial_ended", "Независимый таймер снял правила Claude Guard")
+                GuardJournal().record("trial_ended", "Независимый таймер снял правила Claude Guard",
+                                      trial: TrialEvent(id: trial, stage: .watchdog))
             })
             if recovered {
                 if let installation = try? RootDisk.load(HelperInstallation.self, from: RootDisk.installationURL) {
@@ -63,8 +64,10 @@ struct HelperMain {
             try RootDisk.withPFOperation {
                 _ = try RootDisk.load(HelperInstallation.self, from: RootDisk.installationURL)
                 var state = (try? RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL)) ?? PersistentFirewall()
+                let trial = state.trialID.map { TrialEvent(id: $0, stage: .manual) }
                 try PFController().disable(state: &state)
-                GuardJournal().record("disabled", "Правила Claude Guard сняты аварийной командой")
+                GuardJournal().record(trial == nil ? "disabled" : "trial_ended",
+                                      "Правила Claude Guard сняты аварийной командой", trial: trial)
             }
             let status = FirewallStatus(mode: .off, enabled: false, reason: "Защита выключена", rulesVerified: false)
             print(String(decoding: try JSONEncoder().encode(status), as: UTF8.self))
