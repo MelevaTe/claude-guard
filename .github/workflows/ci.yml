@@ -21,6 +21,8 @@ jobs:
         run: xcodebuild -version
       - name: Test core and firewall engine
         run: swift test
+      - name: Check diagnostic scripts
+        run: python3 -m compileall -q Diagnostics
       - name: Build unsigned Release
         run: |
           xcodebuild -project ClaudeGuard.xcodeproj -scheme ClaudeGuard \
