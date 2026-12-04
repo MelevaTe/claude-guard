@@ -3,6 +3,6 @@
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
   <key>CFBundleName</key><string>ClaudeGuardHelper</string>
-  <key>CFBundleVersion</key><string>19</string>
-  <key>CFBundleShortVersionString</key><string>0.4.12</string>
+  <key>CFBundleVersion</key><string>20</string>
+  <key>CFBundleShortVersionString</key><string>0.4.13</string>
 </dict></plist>
