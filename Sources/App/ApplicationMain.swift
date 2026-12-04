@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             window.title = "Claude Guard · Предпросмотр"
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
+            window.setContentSize(hosting.view.fittingSize)
             window.center()
             previewWindow = window
         } else {

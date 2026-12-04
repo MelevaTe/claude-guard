@@ -97,6 +97,7 @@ struct GuardView: View {
         .padding(.top, 22)
         .padding(.bottom, 22)
         .frame(width: 350)
+        .fixedSize(horizontal: false, vertical: true)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: controller.state)
     }
 
