@@ -22,10 +22,15 @@ struct CountrySettingsView: View {
 
     private var filtered: [String] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if search.isEmpty { return [selection] + Self.countries.filter { $0 != selection } }
+        let current = controller.selectedCountry
+        if search.isEmpty { return [current] + Self.countries.filter { $0 != current } }
         return Self.countries.filter {
             $0.localizedCaseInsensitiveContains(search) || CountryCatalog.name($0).localizedStandardContains(search)
         }
+    }
+
+    private var listSelection: Binding<String?> {
+        Binding(get: { selection }, set: { if let code = $0 { selection = code } })
     }
 
     var body: some View {
@@ -48,33 +53,26 @@ struct CountrySettingsView: View {
             TextField("Найти по названию или коду", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .focused($searchFocused)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    if filtered.isEmpty {
-                        Text("Страна не найдена")
-                            .foregroundStyle(.secondary)
-                            .padding(8)
-                    }
-                    ForEach(filtered, id: \.self) { code in
-                        Button {
-                            selection = code
-                        } label: {
-                            HStack {
-                                Text(CountryCatalog.flag(code)).accessibilityHidden(true)
-                                Text(CountryCatalog.name(code))
-                                Spacer()
-                                if code == selection { Image(systemName: "checkmark").accessibilityHidden(true) }
-                                Text(code).monospaced().foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .contentShape(Rectangle())
+            Group {
+                if filtered.isEmpty {
+                    Text("Страна не найдена")
+                        .foregroundStyle(.secondary)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                } else {
+                    List(filtered, id: \.self, selection: listSelection) { code in
+                        HStack {
+                            Text(CountryCatalog.flag(code)).accessibilityHidden(true)
+                            Text(CountryCatalog.name(code))
+                            Spacer()
+                            if code == selection { Image(systemName: "checkmark").accessibilityHidden(true) }
+                            Text(code).monospaced().foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.plain)
-                        .background(code == selection ? Color.accentColor.opacity(0.13) : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 6))
-                        .accessibilityAddTraits(code == selection ? .isSelected : [])
+                        .padding(.vertical, 3)
+                        .tag(code)
                     }
+                    .listStyle(.plain)
+                    .accessibilityLabel("Список стран")
                 }
             }
             .frame(height: 164)
