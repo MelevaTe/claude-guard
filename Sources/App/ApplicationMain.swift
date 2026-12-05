@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private let popover = NSPopover()
     private var previewWindow: NSWindow?
     private var dialogWindows: [String: NSWindow] = [:]
+    private var escapeDismissibleWindows: Set<NSWindow> = []
     private var lastPanelFrame: NSRect?
     private let controller = GuardController()
     private var subscription: AnyCancellable?
@@ -18,11 +19,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var closingPanel = false
     private var reopenAfterClose = false
 
+    private var usesPopover: Bool {
+        #if DEBUG
+        return !controller.preview || CommandLine.arguments.contains("--preview-popover")
+        #else
+        return !controller.preview
+        #endif
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         installEditShortcuts()
         UNUserNotificationCenter.current().delegate = self
-        if !controller.preview {
+        if usesPopover {
             item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
             item?.button?.image = GuardArtwork.menuIcon(badge)
             item?.button?.target = self
@@ -32,17 +41,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         let hosting = NSHostingController(rootView: GuardView(controller: controller, showDialog: { [weak self] dialog in
             self?.showDialog(dialog)
         }))
-        if controller.preview {
+        if !usesPopover {
             let window = NSWindow(contentViewController: hosting)
             window.title = "Claude Guard · Предпросмотр"
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
+            window.setContentSize(hosting.view.fittingSize)
             window.center()
             previewWindow = window
         } else {
             // Own dismissal so AppKit and the status button cannot toggle the same click.
             popover.behavior = .applicationDefined
-            popover.animates = true
             popover.delegate = self
             popover.contentViewController = hosting
             popover.contentSize = hosting.view.fittingSize
@@ -51,9 +60,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         subscription = controller.objectWillChange.debounce(for: .milliseconds(25), scheduler: RunLoop.main).sink { [weak self, weak hosting] _ in
             DispatchQueue.main.async { [weak self, weak hosting] in
                 guard let self else { return }
-                if let hosting, !self.controller.preview {
+                if let hosting {
                     let size = hosting.view.fittingSize
-                    if size != self.popover.contentSize {
+                    if let window = self.previewWindow {
+                        if size != window.contentLayoutRect.size { window.setContentSize(size) }
+                    } else if size != self.popover.contentSize {
                         self.popover.contentSize = size
                     }
                 }
@@ -123,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             previewWindow.makeKeyAndOrderFront(nil)
         } else if let button = item?.button, button.window != nil {
             controller.prepareForDisplay()
+            popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             popover.show(relativeTo: button.bounds, of: button,
                          preferredEdge: button.isFlipped ? .maxY : .minY)
             // Apply the key-window appearance as the animation starts.
@@ -136,7 +148,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     private func installPanelMonitors() {
         localPanelMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
-            guard let self, self.popover.isShown, let window = event.window else { return event }
+            guard let self, let window = event.window else { return event }
+            if event.type == .keyDown, event.keyCode == 53, self.escapeDismissibleWindows.contains(window) {
+                window.close()
+                return nil
+            }
+            guard self.popover.isShown else { return event }
             let panel = self.popover.contentViewController?.view.window
             if event.type == .keyDown {
                 let closeShortcut = event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
@@ -207,6 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         window.setContentSize(content.view.fittingSize)
         positionDialog(window)
         dialogWindows[title] = window
+        if dialog.dismissesOnEscape { escapeDismissibleWindows.insert(window) }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
@@ -251,8 +269,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow else { return }
+        guard let window = notification.object as? NSWindow, dialogWindows[window.title] === window else { return }
+        escapeDismissibleWindows.remove(window)
         dialogWindows.removeValue(forKey: window.title)
+        guard window.isKeyWindow else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, NSApp.isActive, NSApp.keyWindow == nil else { return }
+            if let dialog = NSApp.orderedWindows.first(where: { self.dialogWindows[$0.title] === $0 }) {
+                dialog.makeKeyAndOrderFront(nil)
+            } else if let previewWindow = self.previewWindow, previewWindow.isVisible {
+                previewWindow.makeKey()
+            } else if self.popover.isShown {
+                self.popover.contentViewController?.view.window?.makeKey()
+            }
+        }
     }
 }
 

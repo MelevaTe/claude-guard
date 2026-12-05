@@ -91,6 +91,14 @@ final class GuardController: ObservableObject {
             serverApproval = HappApprovalCandidate(id: UUID(), serverChanged: true, peerCount: 2, serverName: "Пример HAPP")
         case "unavailable":
             reportServiceUnavailable()
+        case "long-error":
+            reportServiceUnavailable()
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                self?.detail = "Фоновая служба не ответила после повторной проверки. Claude Guard пока не может подтвердить " +
+                    "действующее состояние правил. Откройте меню и проверьте состояние службы. " +
+                    "Подробности последних попыток доступны в журнале."
+            }
         default:
             break
         }
