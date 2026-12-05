@@ -8,6 +8,7 @@ struct GuardView: View {
     @ObservedObject var controller: GuardController
     let showDialog: (GuardDialog) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     private var isChecking: Bool {
         controller.state == .loading || controller.state == .checking || controller.activity == .checkingCountry
     }
@@ -27,7 +28,7 @@ struct GuardView: View {
             }
         }
         .font(.system(size: 12.5))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(contrast == .increased ? .primary : .secondary)
         .fixedSize(horizontal: false, vertical: true)
         .multilineTextAlignment(.center)
         .frame(minHeight: 18)
@@ -96,6 +97,7 @@ struct GuardView: View {
         .padding(.top, 22)
         .padding(.bottom, 22)
         .frame(width: 350)
+        .fixedSize(horizontal: false, vertical: true)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: controller.state)
     }
 
@@ -230,6 +232,13 @@ enum GuardDialog {
     case events
     case network([NetworkCheck])
     case confirmation(title: String, message: String, button: String, role: ButtonRole?, action: () -> Void)
+
+    var dismissesOnEscape: Bool {
+        switch self {
+        case .events, .network: return true
+        case .country, .confirmation: return false
+        }
+    }
 
     var title: String {
         switch self {

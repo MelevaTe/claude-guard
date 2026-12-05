@@ -7,6 +7,7 @@ struct CountrySettingsView: View {
     @State private var query = ""
     @State private var saving = false
     @State private var error: String?
+    @FocusState private var searchFocused: Bool
     private let suggestion: String?
     private static let countries = CountryCatalog.codes.sorted {
         CountryCatalog.name($0).localizedCompare(CountryCatalog.name($1)) == .orderedAscending
@@ -46,6 +47,7 @@ struct CountrySettingsView: View {
 
             TextField("Найти по названию или коду", text: $query)
                 .textFieldStyle(.roundedBorder)
+                .focused($searchFocused)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if filtered.isEmpty {
@@ -61,7 +63,7 @@ struct CountrySettingsView: View {
                                 Text(CountryCatalog.flag(code)).accessibilityHidden(true)
                                 Text(CountryCatalog.name(code))
                                 Spacer()
-                                if code == selection { Image(systemName: "checkmark") }
+                                if code == selection { Image(systemName: "checkmark").accessibilityHidden(true) }
                                 Text(code).monospaced().foregroundStyle(.secondary)
                             }
                             .padding(.horizontal, 8)
@@ -90,6 +92,7 @@ struct CountrySettingsView: View {
         }
         .padding(22)
         .frame(width: 350)
+        .defaultFocus($searchFocused, true)
     }
 
     private func save() {
