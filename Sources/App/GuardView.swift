@@ -21,7 +21,8 @@ struct GuardView: View {
                     let seconds = max(0, Int(timeline.date.timeIntervalSince(checkedAt)))
                     Text("Выход подтверждён · \(seconds) с назад")
                         .monospacedDigit()
-                        .accessibilityAddTraits(.updatesFrequently)
+                        .accessibilityLabel("Выход подтверждён")
+                        .accessibilityValue("Последняя проверка в \(checkedAt.formatted(date: .omitted, time: .shortened))")
                 }
             } else {
                 Text(controller.statusText)
@@ -54,6 +55,7 @@ struct GuardView: View {
                     .font(.system(size: 22, weight: .semibold, design: .rounded))
                     .tracking(-0.5)
                     .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
                 statusLine
                 if controller.showsHappApproval {
                     Button("Подтвердить сервер HAPP…") { controller.approveHappServer() }
@@ -118,8 +120,7 @@ struct GuardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .accessibilityLabel("Выбор страны")
-        .accessibilityValue(controller.countryAccessibilityValue)
+        .accessibilityLabel("Выбор страны. \(controller.countryAccessibilityValue)")
         .help(controller.countryAccessibilityValue)
         .disabled(!controller.canSelectCountry)
     }
@@ -159,7 +160,8 @@ struct GuardView: View {
             }
             Button("Выйти") { NSApp.terminate(nil) }
         } label: {
-            Image(systemName: "ellipsis")
+            Label("Меню Claude Guard", systemImage: "ellipsis")
+                .labelStyle(.iconOnly)
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(.secondary)
                 .frame(width: 24, height: 22)
