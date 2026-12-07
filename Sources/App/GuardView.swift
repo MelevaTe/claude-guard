@@ -155,6 +155,8 @@ struct GuardView: View {
             }
             Button("Выбор страны…") { showDialog(.country) }
                 .disabled(!controller.canSelectCountry)
+            Button("Проверить обновления…") { showDialog(.updates) }
+                .disabled(controller.preview)
             Button("Настройки macOS") {
                 NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
             }
@@ -232,13 +234,14 @@ struct GuardView: View {
 enum GuardDialog {
     case country
     case events
+    case updates
     case network([NetworkCheck])
     case confirmation(title: String, message: String, button: String, role: ButtonRole?, action: () -> Void)
 
     var dismissesOnEscape: Bool {
         switch self {
         case .events, .network: return true
-        case .country, .confirmation: return false
+        case .country, .updates, .confirmation: return false
         }
     }
 
@@ -246,6 +249,7 @@ enum GuardDialog {
         switch self {
         case .country: return "Выбор страны"
         case .events: return "Последние события"
+        case .updates: return "Обновления Claude Guard"
         case .network: return "Проверка защиты"
         case let .confirmation(title, _, _, _, _): return title
         }
@@ -258,6 +262,8 @@ enum GuardDialog {
             CountrySettingsView(controller: controller, close: close)
         case .events:
             RecentGuardEvents(controller: controller, close: close)
+        case .updates:
+            ReleaseCheckView(close: close)
         case let .network(checks):
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(checks.indices, id: \.self) { index in
@@ -289,6 +295,48 @@ enum GuardDialog {
             }
             .padding(22)
             .frame(width: 350)
+        }
+    }
+}
+
+private struct ReleaseCheckView: View {
+    let close: () -> Void
+    @State private var result: ReleaseCheck?
+    @State private var failed = false
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Установлена версия \(version)").font(.headline)
+            if failed {
+                Text("Не удалось проверить обновления. Попробуйте позже.")
+            } else {
+                switch result {
+                case .none:
+                    ProgressView("Проверяем релизы GitHub…").controlSize(.small)
+                case .noRelease:
+                    Text("В GitHub пока нет опубликованных релизов.")
+                case .upToDate:
+                    Text("Установлена актуальная версия.")
+                case let .update(version, url):
+                    Text("Доступна версия \(version).")
+                    Link("Открыть релиз на GitHub", destination: url)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Закрыть", action: close)
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 350)
+        .task {
+            do {
+                result = try await ReleaseCheck.latest(installedVersion: version)
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
         }
     }
 }
