@@ -20,7 +20,7 @@ let package = Package(
                 "Helper/FirewallService.swift", "Helper/HelperMain.swift", "Helper/PowerObserver.swift",
                 "Helper/RootNetworkObserver.swift"
             ],
-            sources: ["Core", "IPC", "Helper", "App/FirewallClient.swift", "App/HappMonitor.swift"]
+            sources: ["Core", "IPC", "Helper", "App/FirewallClient.swift", "App/HappMonitor.swift", "App/ReleaseCheck.swift"]
         ),
         .testTarget(name: "GuardCoreTests", dependencies: ["GuardCore"], path: "Tests")
     ]
