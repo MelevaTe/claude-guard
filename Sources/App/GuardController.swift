@@ -14,6 +14,7 @@ final class GuardController: ObservableObject {
     @Published private(set) var lastCheck: Date?
     @Published private(set) var selectedCountry = CountryCatalog.defaultCode
     @Published private(set) var recentIncidents: [GuardIncident] = []
+    @Published private(set) var lastTrialSummary: GuardTrialSummary?
     @Published private(set) var needsServerApproval = false
     @Published private var serverApproval: HappApprovalCandidate?
     @Published private(set) var needsCountryReview = false
@@ -37,6 +38,8 @@ final class GuardController: ObservableObject {
     private var startingTrial = false
     private var lastStatus: Date?
     private var confirmationExpiry: Task<Void, Never>?
+    private var trialObservation = GuardTrialObservation()
+    private static let trialSummaryKey = "lastTrialSummary"
 
     init() {
         if preview {
@@ -46,6 +49,9 @@ final class GuardController: ObservableObject {
             configurePreview()
             #endif
             return
+        }
+        if let data = UserDefaults.standard.data(forKey: Self.trialSummaryKey) {
+            lastTrialSummary = try? JSONDecoder().decode(GuardTrialSummary.self, from: data)
         }
         if !installed {
             state = .setup
@@ -204,6 +210,12 @@ final class GuardController: ObservableObject {
         confirmationExpiry?.cancel()
         confirmationExpiry = nil
         let now = Date()
+        if let summary = trialObservation.observe(status, at: now) {
+            lastTrialSummary = summary
+            if let data = try? JSONEncoder().encode(summary) {
+                UserDefaults.standard.set(data, forKey: Self.trialSummaryKey)
+            }
+        }
         let issue = status.confirmationIssue(expectedCountry: target, now: now)
         let reason = issue ?? status.reason
         if detail != reason { detail = reason }

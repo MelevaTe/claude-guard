@@ -205,10 +205,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private func showDialog(_ dialog: GuardDialog) {
         let title = dialog.title
         if let existing = dialogWindows[title] {
-            if case .network = dialog {
+            switch dialog {
+            case .network, .trialSummary:
                 let content = makeDialogContent(dialog, window: existing)
                 existing.contentViewController = content
                 existing.setContentSize(content.view.fittingSize)
+            default:
+                break
             }
             NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
