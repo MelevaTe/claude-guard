@@ -6,7 +6,7 @@
 
 [![Состояние CI](https://github.com/MelevaTe/claude-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MelevaTe/claude-guard/actions/workflows/ci.yml)
 
-[Быстрый старт](#быстрый-старт) · [Руководство](docs/user-guide.md) · [Сборка](#сборка-и-тесты) · [Дорожная карта](ROADMAP.md)
+[Быстрый старт](#быстрый-старт) · [Руководство](docs/user-guide.md) · [Сборка](#сборка-и-тесты)
 
 [![Главная панель Claude Guard со стрелкой под значком строки меню и окно поиска страны выхода на двух MacBook Pro](docs/images/claude-guard-macbook-pro.png)](docs/images/claude-guard-macbook-pro.png?raw=true)
 
@@ -79,7 +79,7 @@ xcodebuild -project ClaudeGuard.xcodeproj -scheme ClaudeGuard \
 
 | Среда | Что проверено |
 | --- | --- |
-| macOS 27.2.1 (26B131), Apple Silicon `arm64`, Xcode 27.2 (27B52) | Swift-тесты и универсальная Release-сборка `arm64` и `x86_64`. Установленный подписанный Guard 0.4.19 читает статус службы 20 по XPC. Версия HAPP на этом Mac — 4.5.4. |
+| macOS 27.2.1 (26B131), Apple Silicon `arm64`, Xcode 27.2 (27B52) | Swift-тесты и универсальная Release-сборка `arm64` и `x86_64`. Установленный подписанный Guard 0.4.20 читает статус службы 20 по XPC. Версия HAPP на этом Mac — 4.5.4. |
 | GitHub Actions `macos-26-intel`, Xcode 26.6 (17F113) | Тесты на Intel и кросс-сборка Release `arm64` без подписи. |
 
 Работа установленной защиты на Intel, macOS 13 и с другими версиями HAPP требует отдельных проверок.
@@ -109,4 +109,4 @@ xcodebuild -project ClaudeGuard.xcodeproj -scheme ClaudeGuard \
 | [Sources/Core](Sources/Core) и [Sources/IPC](Sources/IPC) | Правила, модель состояния, геопроверка и протокол XPC |
 | [Tests](Tests) и [Diagnostics](Diagnostics) | Автоматические тесты и сценарии проверок с HAPP |
 
-Порядок работ и правила Git — в [ROADMAP.md](ROADMAP.md). Контекст для разработки — в [AGENTS.md](AGENTS.md). Секреты и реальные отчёты диагностики хранятся вне Git.
+Контекст для разработки — в [AGENTS.md](AGENTS.md). Секреты и реальные отчёты диагностики хранятся вне Git.

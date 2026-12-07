@@ -140,6 +140,9 @@ struct GuardView: View {
             }
             Button("Пробный режим · 45 секунд…") { controller.startTrial() }
                 .disabled(!controller.canChangeProtection || controller.protectionEnabled)
+            if let summary = controller.lastTrialSummary {
+                Button("Итог последней пробы…") { showDialog(.trialSummary(summary)) }
+            }
             if controller.installed {
                 if controller.needsServerApproval {
                     Button("Подтвердить сервер HAPP…") { controller.approveHappServer() }
@@ -235,13 +238,14 @@ enum GuardDialog {
     case country
     case events
     case updates
+    case trialSummary(GuardTrialSummary)
     case network([NetworkCheck])
     case confirmation(title: String, message: String, button: String, role: ButtonRole?, action: () -> Void)
 
     var dismissesOnEscape: Bool {
         switch self {
         case .events, .network: return true
-        case .country, .updates, .confirmation: return false
+        case .country, .updates, .trialSummary, .confirmation: return false
         }
     }
 
@@ -250,6 +254,7 @@ enum GuardDialog {
         case .country: return "Выбор страны"
         case .events: return "Последние события"
         case .updates: return "Обновления Claude Guard"
+        case .trialSummary: return "Итог последней пробы"
         case .network: return "Проверка защиты"
         case let .confirmation(title, _, _, _, _): return title
         }
@@ -264,6 +269,8 @@ enum GuardDialog {
             RecentGuardEvents(controller: controller, close: close)
         case .updates:
             ReleaseCheckView(close: close)
+        case let .trialSummary(summary):
+            TrialSummaryView(summary: summary, close: close)
         case let .network(checks):
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(checks.indices, id: \.self) { index in
@@ -296,6 +303,37 @@ enum GuardDialog {
             .padding(22)
             .frame(width: 350)
         }
+    }
+}
+
+private struct TrialSummaryView: View {
+    let summary: GuardTrialSummary
+    let close: () -> Void
+    @State private var copyResult: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(summary.exportText)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Скопировать итог") {
+                    let clipboard = NSPasteboard.general
+                    clipboard.clearContents()
+                    copyResult = clipboard.setString(summary.exportText, forType: .string)
+                        ? "Итог скопирован" : "Не удалось скопировать итог"
+                }
+                Spacer()
+                Button("Закрыть", action: close)
+                    .keyboardShortcut(.cancelAction)
+            }
+            if let copyResult {
+                Text(copyResult).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+        }
+        .padding(22)
+        .frame(width: 350)
     }
 }
 
