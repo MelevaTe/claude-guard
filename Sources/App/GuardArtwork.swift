@@ -4,6 +4,25 @@ import CoreGraphics
 /// One vector drawing for the window, menu bar, and application icon.
 enum GuardArtwork {
     static let clay = NSColor(calibratedRed: 0.79, green: 0.39, blue: 0.28, alpha: 1)
+    static let panelClawdColor = NSColor(srgbRed: 217 / 255, green: 119 / 255, blue: 87 / 255, alpha: 1)
+    static let panelClawdGrid = CGSize(width: 24, height: 16)
+
+    /// Opaque outline of Claude Code's front-facing Clawd-Still.png, on its original pixel grid.
+    static func panelClawdBody(in rect: CGRect) -> CGPath {
+        let body = CGMutablePath()
+        body.addLines(between: [
+            .init(x: 4, y: 0), .init(x: 20, y: 0), .init(x: 20, y: 4), .init(x: 24, y: 4),
+            .init(x: 24, y: 8), .init(x: 20, y: 8), .init(x: 20, y: 16), .init(x: 18, y: 16),
+            .init(x: 18, y: 12), .init(x: 16, y: 12), .init(x: 16, y: 16), .init(x: 14, y: 16),
+            .init(x: 14, y: 12), .init(x: 10, y: 12), .init(x: 10, y: 16), .init(x: 8, y: 16),
+            .init(x: 8, y: 12), .init(x: 6, y: 12), .init(x: 6, y: 16), .init(x: 4, y: 16),
+            .init(x: 4, y: 8), .init(x: 0, y: 8), .init(x: 0, y: 4), .init(x: 4, y: 4)
+        ])
+        body.closeSubpath()
+        var transform = CGAffineTransform(translationX: rect.minX, y: rect.minY)
+            .scaledBy(x: rect.width / panelClawdGrid.width, y: rect.height / panelClawdGrid.height)
+        return body.copy(using: &transform)!
+    }
 
     /// Coordinates use a 100 × 100 canvas, with the origin at the top left.
     static func shield(in rect: CGRect) -> CGPath {

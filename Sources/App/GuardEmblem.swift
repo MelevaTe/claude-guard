@@ -1,11 +1,20 @@
 import SwiftUI
 
 struct GuardEmblem: View {
+    private enum Expression { case neutral, curious, happy, focused, worried }
+
     let state: GuardController.State
     let checking: Bool
     let attention: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+
+    private var expression: Expression {
+        if state == .setup { return .neutral }
+        if attention || state == .error { return .worried }
+        if checking { return .curious }
+        return state == .allowed ? .happy : .focused
+    }
 
     private var accent: Color {
         switch state {
@@ -52,10 +61,10 @@ struct GuardEmblem: View {
             ))
             context.stroke(shield, with: .color(outline), style: StrokeStyle(lineWidth: 1.35, lineJoin: .round))
 
-            let creature = CGRect(x: 28, y: 33, width: 48, height: 35)
-            context.fill(Path(GuardArtwork.clawd(in: creature, cutOutEyes: false)),
-                         with: .color(Color(nsColor: GuardArtwork.clay)))
-            context.fill(face(in: creature), with: .color(Color.black.opacity(0.78)))
+            let creature = CGRect(x: 28, y: 33, width: 48, height: 32)
+            context.fill(Path(GuardArtwork.panelClawdBody(in: creature)),
+                         with: .color(Color(nsColor: GuardArtwork.panelClawdColor)))
+            context.fill(face(in: creature), with: .color(.black))
             if checking || state == .allowed || state == .blocked || state == .error {
                 drawBadge(in: context)
             }
@@ -64,33 +73,45 @@ struct GuardEmblem: View {
 
     private func face(in rect: CGRect) -> Path {
         var face = Path()
+        let width = rect.width / GuardArtwork.panelClawdGrid.width
+        let height = rect.height / GuardArtwork.panelClawdGrid.height
         func pixel(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) {
-            let width = rect.width / 13, height = rect.height / 9
             face.addRect(CGRect(x: rect.minX + x * width, y: rect.minY + y * height,
                                 width: w * width, height: h * height))
         }
-        if checking {
-            pixel(4.4, 2.3, 1, 1.55)
-            pixel(8.4, 2.7, 1, 1.55)
-            pixel(6.1, 4.55, 0.8, 0.6)
-        } else {
-            switch state {
-            case .allowed:
-                pixel(4.1, 2.65, 1, 1.05)
-                pixel(8, 2.65, 1, 1.05)
-                pixel(5.5, 4.65, 2, 0.55)
-                pixel(5, 4.25, 0.5, 0.4)
-                pixel(7.5, 4.25, 0.5, 0.4)
-            case .blocked, .error:
-                pixel(3.9, 3.05, 1.35, 0.75)
-                pixel(7.8, 3.05, 1.35, 0.75)
-                pixel(5.4, 4.55, 2.2, 0.45)
-                pixel(5, 4.95, 0.45, 0.45)
-                pixel(7.55, 4.95, 0.45, 0.45)
-            case .setup, .loading, .checking:
-                pixel(4, 2.65, 1, 1.55)
-                pixel(8, 2.65, 1, 1.55)
-            }
+        switch expression {
+        case .neutral:
+            pixel(6, 2, 2, 2)
+            pixel(16, 2, 2, 2)
+        case .curious:
+            pixel(7, 2, 2, 2)
+            pixel(17, 3, 2, 2)
+            pixel(11, 6, 2, 1)
+            pixel(10, 7, 1, 1)
+            pixel(13, 7, 1, 1)
+            pixel(11, 8, 2, 1)
+        case .happy:
+            pixel(6, 3, 3, 1)
+            pixel(15, 3, 3, 1)
+            pixel(9, 6, 1, 2)
+            pixel(14, 6, 1, 2)
+            pixel(10, 8, 4, 1)
+        case .focused:
+            pixel(6, 2, 2, 1)
+            pixel(8, 3, 1, 1)
+            pixel(16, 2, 2, 1)
+            pixel(15, 3, 1, 1)
+            pixel(7, 4, 2, 1)
+            pixel(15, 4, 2, 1)
+            pixel(10, 8, 4, 1)
+        case .worried:
+            pixel(7, 1, 2, 1)
+            pixel(15, 1, 2, 1)
+            pixel(6, 3, 2, 2)
+            pixel(16, 3, 2, 2)
+            pixel(11, 7, 2, 1)
+            pixel(10, 8, 1, 1)
+            pixel(13, 8, 1, 1)
         }
         return face
     }
