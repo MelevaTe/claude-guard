@@ -89,6 +89,7 @@ actor FirewallEngine {
         snapshot.recentIncidents = journal.recentIncidents()
         snapshot.helperRevision = FirewallConstants.helperRevision
         snapshot.trialDeadline = stored.trialDeadline
+        snapshot.lastTrialSummary = stored.lastTrialSummary
         if snapshot.mode == .locked, snapshot.needsServerApproval == true,
            let pendingApproval, environment.now < pendingApproval.expiresAt {
             snapshot.serverApproval = pendingApproval.candidate
@@ -203,9 +204,17 @@ actor FirewallEngine {
                 }
                 stored.enabled = true; stored.pin = approved
                 recoveryWanted = true
+                stored.trialFirstConfirmationAt = nil
                 if trial {
-                    stored.trialID = UUID(); stored.trialDeadline = environment.now.addingTimeInterval(min(45, max(10, trialSeconds)))
-                } else { stored.trialID = nil; stored.trialDeadline = nil }
+                    let startedAt = environment.now
+                    stored.trialID = UUID()
+                    stored.trialStartedAt = startedAt
+                    stored.trialDeadline = startedAt.addingTimeInterval(min(45, max(10, trialSeconds)))
+                } else {
+                    stored.trialID = nil
+                    stored.trialStartedAt = nil
+                    stored.trialDeadline = nil
+                }
                 if let trialID = stored.trialID { try environment.launchRecovery(trialID, seconds: min(45, max(10, trialSeconds))) }
                 try environment.saveState(stored)
                 mutated = true
@@ -325,7 +334,8 @@ actor FirewallEngine {
                 }
                 cancelRecovery()
                 let wasTrial = stored.trialID != nil
-                try firewall.disable(state: &stored)
+                try firewall.disable(state: &stored, endingTrial: expiredTrial == nil ? .manual : .timer,
+                                     now: { environment.now })
                 markDisabled()
                 journal.record(wasTrial ? "trial_ended" : "disabled", "Правила Claude Guard сняты")
             }
@@ -491,15 +501,10 @@ actor FirewallEngine {
     }
 
     private func hasDefaultNetwork() -> Bool {
-        for args in [["-n", "get", "default"], ["-n", "get", "-inet6", "default"]] {
-            guard let output = try? environment.command("/sbin/route", args) else { continue }
-            if output.split(whereSeparator: \.isNewline).contains(where: { line in
-                let parts = line.split(whereSeparator: \.isWhitespace)
-                guard parts.count >= 2, parts[0] == "interface:" else { return false }
-                return parts[1] != "lo0" && !parts[1].hasPrefix("utun")
-            }) { return true }
-        }
-        return false
+        // A tunnel can own the preferred default while an interface-scoped
+        // physical default still provides its upstream connection.
+        guard let output = try? environment.command("/usr/sbin/netstat", ["-rn"]) else { return false }
+        return !FirewallRules.nonTunnelDefaultInterfaces(in: output).isEmpty
     }
 
     private func waitForRoute(_ event: String, _ reason: String, approval: Bool = false, activity: FirewallActivity? = nil) {
@@ -539,6 +544,12 @@ actor FirewallEngine {
                 try environment.saveState(stored)
             }
             try firewall.setAccess(pin: pin, allowed: true)
+            if stored.trialID != nil, stored.trialFirstConfirmationAt == nil {
+                var confirmed = stored
+                confirmed.trialFirstConfirmationAt = environment.now
+                try environment.saveState(confirmed)
+                stored = confirmed
+            }
         }) else { return }
         failures = 0
         recoveryWanted = true

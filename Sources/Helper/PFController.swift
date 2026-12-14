@@ -130,7 +130,8 @@ final class PFController {
         return true
     }
 
-    func disable(state: inout PersistentFirewall) throws {
+    func disable(state: inout PersistentFirewall, endingTrial: GuardTrialEnd = .manual,
+                 now: () -> Date = Date.init) throws {
         let original = try String(contentsOf: rootURL, encoding: .utf8)
         let restored = try FirewallRules.removeManagedBlocks(original)
         let current = try command(pf, ["-s", "rules"])
@@ -141,7 +142,12 @@ final class PFController {
             && !restored.split(whereSeparator: \.isNewline).contains {
                 $0.trimmingCharacters(in: .whitespaces).hasPrefix("set state-policy")
             }
-        let disabled = PersistentFirewall(selectedCountry: state.selectedCountry, disableID: UUID())
+        let previous = state
+        var disabled = previous
+        func persistDisabled() throws {
+            disabled = previous.disabled(endingTrial: endingTrial, at: now())
+            try saveState(disabled)
+        }
         if changesLive || changesBoot {
             // Separate scratch paths avoid overwriting candidates from another process.
             let scratch = directory.appendingPathComponent("pf-removal-" + UUID().uuidString)
@@ -172,7 +178,7 @@ final class PFController {
                 if resetPolicy { _ = try command(pf, ["-O", "-f", options.path]) }
             } persist: {
                 if changesBoot { try RootDisk.write(Data(restored.utf8), to: rootURL, mode: 0o644) }
-                do { try saveState(disabled) }
+                do { try persistDisabled() }
                 catch let stateError {
                     if changesBoot {
                         do { try RootDisk.write(Data(original.utf8), to: rootURL, mode: 0o644) }
@@ -188,7 +194,7 @@ final class PFController {
                                        policy: resetPolicy ? rollbackOptions : nil)
             }
         } else {
-            try saveState(disabled)
+            try persistDisabled()
         }
         if let token = state.pfToken { _ = try command(pf, ["-X", token], acceptFailure: true) }
         state = disabled

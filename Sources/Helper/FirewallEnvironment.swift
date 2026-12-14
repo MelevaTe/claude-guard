@@ -4,7 +4,7 @@ protocol FirewallOperating {
     func installLocked(pin: HappPin, state: inout PersistentFirewall) throws
     func setAccess(pin: HappPin, allowed: Bool) throws
     func verified() throws -> Bool
-    func disable(state: inout PersistentFirewall) throws
+    func disable(state: inout PersistentFirewall, endingTrial: GuardTrialEnd, now: () -> Date) throws
     func diagnostics() -> String
 }
 

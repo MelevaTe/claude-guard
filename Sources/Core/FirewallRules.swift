@@ -26,6 +26,17 @@ enum FirewallRules {
         (family: "inet6", host: "2606:4700:4700::1001", label: "cg-probe-v6")
     ]
 
+    static func nonTunnelDefaultInterfaces(in routes: String) -> Set<String> {
+        Set(routes.split(whereSeparator: \.isNewline).compactMap { line in
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard fields.count >= 4, fields[0] == "default",
+                  fields[2].contains("U"), !fields[2].contains("R"), !fields[2].contains("B") else { return nil }
+            let name = fields[3]
+            guard !name.hasPrefix("utun"), name != "lo0" else { return nil }
+            return String(name)
+        })
+    }
+
     static func isNumericAddress(_ address: String) -> Bool {
         var v4 = in_addr()
         var v6 = in6_addr()
@@ -187,6 +198,7 @@ struct FirewallStatus: Codable {
     var recentIncidents: [GuardIncident]? = nil
     var needsCountryReview: Bool? = nil
     var serverApproval: HappApprovalCandidate? = nil
+    var lastTrialSummary: GuardTrialSummary? = nil
 
     func confirmationIssue(expectedCountry: String, now: Date) -> String? {
         guard mode == .allowed || mode == .locked else { return nil }

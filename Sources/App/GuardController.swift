@@ -210,7 +210,14 @@ final class GuardController: ObservableObject {
         confirmationExpiry?.cancel()
         confirmationExpiry = nil
         let now = Date()
-        if let summary = trialObservation.observe(status, at: now) {
+        let observedSummary = trialObservation.observe(status, at: now)
+        let recordedSummary = status.lastTrialSummary
+        let summary = observedSummary.flatMap { observed in
+            if let recordedSummary, recordedSummary.deadline == observed.deadline { return recordedSummary }
+            return observed
+        } ?? recordedSummary
+        if let summary, summary != lastTrialSummary,
+           lastTrialSummary.map({ $0.deadline == summary.deadline || $0.offObservedAt <= summary.offObservedAt }) ?? true {
             lastTrialSummary = summary
             if let data = try? JSONEncoder().encode(summary) {
                 UserDefaults.standard.set(data, forKey: Self.trialSummaryKey)

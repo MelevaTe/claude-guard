@@ -33,14 +33,9 @@ enum NetworkSelfCheck {
         guard let routes = try? RootCommand.run("/usr/sbin/netstat", ["-rn", "-f", probe.family]) else {
             return NetworkCheck(title: title, result: "Не удалось прочитать маршруты", outcome: .unavailable)
         }
-        let interfaces = Set(routes.split(whereSeparator: \.isNewline).compactMap { line -> String? in
-            let fields = line.split(whereSeparator: \.isWhitespace)
-            guard fields.count >= 4, fields[0] == "default" else { return nil }
-            let name = String(fields[3])
-            guard !name.hasPrefix("utun"), name != "lo0", if_nametoindex(name) != 0 else { return nil }
-            if v6 && !hasGlobalIPv6(name) { return nil }
-            return name
-        })
+        let interfaces = FirewallRules.nonTunnelDefaultInterfaces(in: routes).filter {
+            if_nametoindex($0) != 0 && (!v6 || hasGlobalIPv6($0))
+        }
         guard !interfaces.isEmpty else {
             return NetworkCheck(title: title, result: "Не проверено · нет подходящего маршрута", outcome: .notApplicable)
         }

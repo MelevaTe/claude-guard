@@ -49,7 +49,7 @@ struct HelperMain {
             let recovered = try TrialRecovery.expire(trial, withLock: RootDisk.withPFOperation, loadState: {
                 try RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL)
             }, disable: { state in
-                try PFController().disable(state: &state)
+                try PFController().disable(state: &state, endingTrial: .watchdog)
                 GuardJournal().record("trial_ended", "Независимый таймер снял правила Claude Guard")
             })
             if recovered {
@@ -63,7 +63,7 @@ struct HelperMain {
             try RootDisk.withPFOperation {
                 _ = try RootDisk.load(HelperInstallation.self, from: RootDisk.installationURL)
                 var state = (try? RootDisk.load(PersistentFirewall.self, from: RootDisk.stateURL)) ?? PersistentFirewall()
-                try PFController().disable(state: &state)
+                try PFController().disable(state: &state, endingTrial: .emergency)
                 GuardJournal().record("disabled", "Правила Claude Guard сняты аварийной командой")
             }
             let status = FirewallStatus(mode: .off, enabled: false, reason: "Защита выключена", rulesVerified: false)

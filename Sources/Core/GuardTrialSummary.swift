@@ -1,16 +1,32 @@
 import Foundation
 
+enum GuardTrialEnd: String, Codable {
+    case manual, timer, watchdog, emergency
+
+    var description: String {
+        switch self {
+        case .manual: return "Проба завершена вручную"
+        case .timer: return "Таймер службы завершил пробу"
+        case .watchdog: return "Независимый таймер завершил пробу"
+        case .emergency: return "Проба завершена аварийной командой"
+        }
+    }
+}
+
 struct GuardTrialSummary: Codable, Equatable {
     let firstObservedAt: Date
     let offObservedAt: Date
     let deadline: Date
     let firstConfirmationAt: Date?
+    var end: GuardTrialEnd? = nil
 
     var offObservedAfterDeadline: Bool { offObservedAt >= deadline }
 
     var observedSeconds: Int {
-        let interval = min(offObservedAt, deadline).timeIntervalSince(firstObservedAt)
-        return Int(max(0, min(interval, GuardConstants.trialDuration)))
+        let endTime = end == nil ? min(offObservedAt, deadline) : offObservedAt
+        let interval = endTime.timeIntervalSince(firstObservedAt)
+        let duration = end == nil ? min(interval, GuardConstants.trialDuration) : interval
+        return Int(exactly: max(0, duration.rounded(.down))) ?? 0
     }
 
     var exitDescription: String {
@@ -19,18 +35,22 @@ struct GuardTrialSummary: Codable, Equatable {
     }
 
     var completionDescription: String {
-        offObservedAfterDeadline
+        if let end { return end.description }
+        return offObservedAfterDeadline
             ? "Выключение замечено после дедлайна"
             : "Выключение замечено до дедлайна"
     }
 
     var lines: [String] {
-        [
+        let startLabel = end == nil ? "Начало наблюдения" : "Начало пробы"
+        let endLabel = end == nil ? "Выключение замечено" : "Правила сняты"
+        let durationLabel = end == nil ? "Время наблюдения" : "Длительность пробы"
+        return [
             exitDescription,
             completionDescription,
-            "Начало наблюдения — \(firstObservedAt.formatted(date: .abbreviated, time: .standard))",
-            "Выключение замечено — \(offObservedAt.formatted(date: .abbreviated, time: .standard))",
-            "Время наблюдения до дедлайна или выключения — \(observedSeconds) с"
+            "\(startLabel) — \(firstObservedAt.formatted(date: .abbreviated, time: .standard))",
+            "\(endLabel) — \(offObservedAt.formatted(date: .abbreviated, time: .standard))",
+            "\(durationLabel) — \(observedSeconds) с"
         ]
     }
 

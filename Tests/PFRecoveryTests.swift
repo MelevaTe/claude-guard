@@ -136,4 +136,28 @@ final class PFRecoveryTests: XCTestCase {
         XCTAssertFalse(try attempt())
         XCTAssertEqual(removals, 1)
     }
+
+    func testWatchdogCommitsSummaryWithDisabledState() throws {
+        let directory = try temporaryDirectory()
+        let root = directory.appendingPathComponent("pf.conf")
+        try Data(boot.utf8).write(to: root)
+        let now = Date(timeIntervalSinceReferenceDate: 1_000)
+        let trial = UUID()
+        var disk = PersistentFirewall(enabled: true, trialID: trial, trialDeadline: now,
+                                      trialStartedAt: now.addingTimeInterval(-45),
+                                      trialFirstConfirmationAt: now.addingTimeInterval(-40))
+        let firewall = PFController(rootURL: root, directory: directory, run: { _, args, _ in
+            XCTAssertEqual(args, ["-s", "rules"])
+            return self.neighbor
+        }, saveState: { disk = $0 })
+        let expired = try TrialRecovery.expire(trial, withLock: { try $0() }, loadState: { disk }, now: { now }) {
+            try firewall.disable(state: &$0, endingTrial: .watchdog, now: { now })
+        }
+        XCTAssertTrue(expired)
+        XCTAssertFalse(disk.enabled)
+        XCTAssertNil(disk.trialID)
+        XCTAssertEqual(disk.lastTrialSummary?.end, .watchdog)
+        XCTAssertEqual(disk.lastTrialSummary?.firstConfirmationAt, now.addingTimeInterval(-40))
+        XCTAssertEqual(disk.lastTrialSummary?.offObservedAt, now)
+    }
 }
