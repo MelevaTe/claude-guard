@@ -60,9 +60,23 @@ struct PersistentFirewall: Codable {
     var trialID: UUID?
     var trialDeadline: Date?
     var disableID: UUID? = nil
+    var trialStartedAt: Date? = nil
+    var trialFirstConfirmationAt: Date? = nil
+    var lastTrialSummary: GuardTrialSummary? = nil
 
     func isExpiredTrial(_ id: UUID, now: Date = Date()) -> Bool {
         enabled && trialID == id && (trialDeadline.map { $0 <= now } ?? false)
+    }
+
+    func disabled(endingTrial end: GuardTrialEnd, at now: Date) -> PersistentFirewall {
+        var result = PersistentFirewall(selectedCountry: selectedCountry, disableID: UUID(),
+                                        lastTrialSummary: lastTrialSummary)
+        if enabled, trialID != nil, let deadline = trialDeadline, let startedAt = trialStartedAt {
+            result.lastTrialSummary = GuardTrialSummary(firstObservedAt: startedAt, offObservedAt: now,
+                                                        deadline: deadline, firstConfirmationAt: trialFirstConfirmationAt,
+                                                        end: end)
+        }
+        return result
     }
 }
 

@@ -23,10 +23,10 @@ private final class RecordedPF: FirewallOperating {
     func verified() throws -> Bool { active }
     func diagnostics() -> String { "" }
 
-    func disable(state: inout PersistentFirewall) throws {
+    func disable(state: inout PersistentFirewall, endingTrial: GuardTrialEnd, now: () -> Date) throws {
         changes.append(.disable)
         active = false
-        let disabled = PersistentFirewall(selectedCountry: state.selectedCountry, disableID: UUID())
+        let disabled = state.disabled(endingTrial: endingTrial, at: now())
         persist(disabled)
         state = disabled
     }
@@ -42,10 +42,12 @@ private final class EngineScenario: FirewallEnvironment {
     var observed: HappPin
     var verify: (Int, String) async throws -> Void = { _, _ in }
     var networkChecks: [NetworkCheck] = []
+    var routes: String?
     var beforePFOperation: (() -> Void)?
     private(set) var countryRequests = [String]()
     private(set) var launchedTrial: UUID?
     private(set) var ensuredConnection = false
+    private(set) var reconnects = 0
 
     init(pin: HappPin, enabled: Bool) {
         disk = PersistentFirewall(selectedCountry: "DE", enabled: enabled, pin: enabled ? pin : nil)
@@ -68,10 +70,15 @@ private final class EngineScenario: FirewallEnvironment {
         try await verify(countryRequests.count, expected)
     }
     func command(_ executable: String, _ arguments: [String]) throws -> String {
+        if executable == "/usr/sbin/netstat", arguments == ["-rn"], let routes { return routes }
         XCTFail("Unexpected system command in scenario: \(executable)")
         throw FirewallFailure.command("Unexpected system command")
     }
-    func connectHapp() -> Bool { XCTFail("Unexpected HAPP reconnect"); return false }
+    func connectHapp() -> Bool {
+        guard routes != nil else { XCTFail("Unexpected HAPP reconnect"); return false }
+        reconnects += 1
+        return true
+    }
     func ensureHappConnected() { ensuredConnection = true }
     func launchRecovery(_ trial: UUID, seconds: TimeInterval) throws { launchedTrial = trial }
     func checkNetwork(tunnel: String, expected: String) async -> [NetworkCheck] { networkChecks }
@@ -104,6 +111,58 @@ private actor SuspendedCountryReply {
 }
 
 final class FirewallEngineTests: XCTestCase {
+    func testScopedPhysicalDefaultAllowsReconnectWhileTunnelOwnsPreferredRoute() async throws {
+        let original = pin()
+        let scenario = EngineScenario(pin: original, enabled: true)
+        let engine = await makeEngine(scenario)
+        let tunnel = "default 10.0.0.1 UGScg utun3"
+        let scoped = "default 192.0.2.1 UGScIg en0"
+        scenario.routes = tunnel + "\n" + "default 192.0.2.1 UGR en1"
+        scenario.verify = { request, _ in
+            if request <= 2 { throw CountryCheckFailure.proxyUnavailable("Proxy unavailable") }
+        }
+        scenario.now.addTimeInterval(4)
+
+        await engine.tick()
+        let withoutPhysical = try await status(engine)
+        XCTAssertEqual(withoutPhysical.recoveryIssue, .networkUnavailable)
+        XCTAssertEqual(scenario.reconnects, 0)
+
+        scenario.routes = tunnel + "\n" + scoped
+        scenario.now.addTimeInterval(2)
+        await engine.tick()
+        let reconnecting = try await status(engine)
+        XCTAssertEqual(reconnecting.mode, .locked)
+        XCTAssertEqual(reconnecting.activity, .reconnectingHapp)
+        XCTAssertEqual(scenario.reconnects, 1)
+        XCTAssertEqual(scenario.pf.changes, [.installLocked(original)])
+
+        scenario.now.addTimeInterval(4)
+        await engine.tick()
+        let recovered = try await status(engine)
+        XCTAssertEqual(recovered.mode, .allowed)
+        XCTAssertEqual(scenario.pf.changes.last, .access(original, allowed: true))
+    }
+
+    func testCompletedTrialSurvivesServiceRestart() async throws {
+        let scenario = EngineScenario(pin: pin(), enabled: false)
+        let engine = await makeEngine(scenario)
+        let initialTime = scenario.now
+        _ = await engine.enable(trial: true, trialSeconds: 45)
+        XCTAssertEqual(scenario.disk.trialFirstConfirmationAt, initialTime)
+        scenario.now.addTimeInterval(9)
+        let finished = try decode(await engine.disable())
+        let summary = try XCTUnwrap(finished.lastTrialSummary)
+        XCTAssertEqual(summary.end, .manual)
+        XCTAssertEqual(summary.observedSeconds, 9)
+
+        let restarted = await makeEngine(scenario)
+        let restartedStatus = try await status(restarted)
+        XCTAssertEqual(restartedStatus.lastTrialSummary, summary)
+        _ = await restarted.disable()
+        XCTAssertEqual(scenario.disk.lastTrialSummary, summary)
+    }
+
     func testServiceRechecksTrialAfterItWaitsForPFOperation() async throws {
         let original = pin()
         let scenario = EngineScenario(pin: original, enabled: true)
@@ -267,6 +326,8 @@ final class FirewallEngineTests: XCTestCase {
         XCTAssertNotNil(launchedTrial)
         XCTAssertEqual(launchedTrial, persistedTrial)
         XCTAssertEqual(try decode(trialReply).mode, .off)
+        XCTAssertEqual(try decode(trialReply).lastTrialSummary?.end, .timer)
+        XCTAssertNil(scenario.disk.lastTrialSummary?.firstConfirmationAt)
         XCTAssertEqual(scenario.pf.changes, [.installLocked(original), .disable])
         XCTAssertNil(scenario.disk.trialID)
         XCTAssertTrue(scenario.ensuredConnection)
