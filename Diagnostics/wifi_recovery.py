@@ -15,7 +15,6 @@ import time
 APP_BUNDLE = Path("/Applications/Claude Guard.app")
 APP = APP_BUNDLE / "Contents/MacOS/Claude Guard"
 CONFIG = Path("/etc/pf.conf")
-HELPER = "/Library/PrivilegedHelperTools/com.melevate.ClaudeGuard.Helper"
 NETWORKSETUP = "/usr/sbin/networksetup"
 DIRECT_IPV4 = "1.0.0.1"
 APPLE_EPOCH = 978307200
@@ -106,11 +105,16 @@ def preflight(interface, user):
 
 def ready(baseline):
     status = baseline["status"]
-    return (status.get("mode") == "off" and status.get("enabled") is False
+    return (guard_off(status)
             and baseline["radio"] == "on" and baseline["ipv4_path"]
             and baseline["ipv4"] == "connected" and baseline["happ_xray"]
             and bool(status.get("selectedCountry"))
             and baseline["https_country"] == status["selectedCountry"])
+
+
+def guard_off(status):
+    return (status.get("mode") == "off" and status.get("enabled") is False
+            and status.get("trialDeadline") is None)
 
 
 class Report:
@@ -167,7 +171,27 @@ def arm_radio_watchdog(interface):
     )
 
 
-def finish_trial(report, watchdog, interface, user, original_pf, country, errors):
+def wait_for_guard(report, trial_deadline):
+    # Observe the watchdog. A general disable command could end unrelated protection.
+    remaining = max(0, trial_deadline + APPLE_EPOCH - time.time()) if trial_deadline is not None else 0
+    stop = time.monotonic() + min(remaining, 45) + 8
+    while True:
+        try:
+            status = query(timeout=2)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            status = {"mode": "unknown"}
+            report.add("status_gap", stage="cleanup", error=type(error).__name__)
+        another_session = status.get("enabled") and (
+            trial_deadline is None or status.get("trialDeadline") != trial_deadline
+        )
+        if guard_off(status) or another_session:
+            return status
+        if time.monotonic() >= stop:
+            return status
+        time.sleep(0.3)
+
+
+def finish_trial(report, watchdog, interface, user, original_pf, country, trial_deadline, errors):
     if watchdog:
         try:
             if power(interface) != "on":
@@ -175,49 +199,51 @@ def finish_trial(report, watchdog, interface, user, original_pf, country, errors
             watchdog.wait(timeout=RADIO_OFF_SECONDS + 4)
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             errors.append(str(error))
-    try:
-        final_status = query()
-    except (RuntimeError, ValueError, subprocess.SubprocessError):
-        final_status = {"mode": "unknown"}
-    fallback = final_status["mode"] != "off"
-    if fallback:
-        try:
-            command(HELPER, "--disable", timeout=8).check_returncode()
-            final_status = query()
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-            errors.append(str(error))
+    final_status = wait_for_guard(report, trial_deadline)
     pf_restored = CONFIG.read_bytes() == original_pf
+    if not guard_off(final_status):
+        errors.append("Guard did not report off after the observed trial")
+        report.add("cleanup", status=final_status, pf_restored=pf_restored,
+                   radio=power(interface), post_trial_checks_skipped=True)
+        return False, pf_restored, None, None
+
     final_ipv4 = probe(interface, user)
     final_country = https_country(user)
     report.add("post_trial_https", country=final_country)
     for _ in range(3):
-        if final_status["mode"] != "off" or final_country == country:
+        if final_country == country:
             break
         time.sleep(2)
         final_country = https_country(user)
         report.add("post_trial_https", country=final_country)
-    if final_status["mode"] == "off" and final_country != country:
+    if final_country != country and watchdog:
         uid = str(user.pw_uid)
         try:
-            reconnect = command("/bin/launchctl", "asuser", uid, "/usr/bin/sudo", "-n", "-u", "#" + uid,
-                                "/usr/bin/open", "-g", "-b", "com.happ.www", "happ://connect")
-            report.add("cleanup_happ_reconnect", code=reconnect.returncode)
-            time.sleep(3)
-            final_country = https_country(user)
-        except (OSError, subprocess.SubprocessError) as error:
+            if guard_off(query(timeout=2)):
+                reconnect = command("/bin/launchctl", "asuser", uid, "/usr/bin/sudo", "-n", "-u", "#" + uid,
+                                    "/usr/bin/open", "-g", "-b", "com.happ.www", "happ://connect")
+                report.add("cleanup_happ_reconnect", code=reconnect.returncode)
+                time.sleep(3)
+                final_country = https_country(user)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
             errors.append(str(error))
     radio_final = power(interface)
-    report.add("cleanup", status=final_status, emergency_disable=fallback, pf_restored=pf_restored,
+    report.add("cleanup", status=final_status, pf_restored=pf_restored,
                radio=radio_final, ipv4=final_ipv4, https_country=final_country)
-    return final_status["mode"] == "off" and radio_final == "on", pf_restored, final_ipv4, final_country
+    return radio_final == "on", pf_restored, final_ipv4, final_country
 
 
 def trial(interface, user, baseline, report):
     original_pf = CONFIG.read_bytes()
-    if query().get("mode") != "off":
+    country = baseline["status"]["selectedCountry"]
+    try:
+        status = query()
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        report.add("trial_error", error=str(error))
+        return 1
+    if not guard_off(status) or status.get("selectedCountry") != country:
         report.add("trial_error", error="Guard state changed after preflight")
         return 1
-    country = baseline["status"]["selectedCountry"]
     done = threading.Event()
     samples = []
     worker = None
@@ -227,17 +253,19 @@ def trial(interface, user, baseline, report):
     locked = False
     radio_off = False
     radio_on_at = None
-    disabled_by_timer = False
+    off_after_deadline = False
+    trial_deadline = None
     errors = []
 
     try:
         report.add("trial_request")
         initial = query("--trial-45", timeout=26)
         report.add("trial_reply", status=initial)
+        trial_deadline = initial.get("trialDeadline")
         if (initial.get("mode") != "allowed" or initial.get("country") != country
-                or not initial.get("rulesVerified") or not initial.get("trialDeadline")):
+                or not initial.get("rulesVerified") or trial_deadline is None):
             raise RuntimeError("Guard did not start a confirmed trial")
-        deadline = initial["trialDeadline"] + APPLE_EPOCH
+        deadline = trial_deadline + APPLE_EPOCH
         if deadline - time.time() < 24:
             raise RuntimeError("There is too little time left in the 45-second trial")
         worker = threading.Thread(target=observe_direct, args=(interface, user, deadline, done, samples, report))
@@ -268,9 +296,11 @@ def trial(interface, user, baseline, report):
                 continue
             observed_at = time.time()
             report.add("status", status=status)
-            if status["mode"] == "off":
-                disabled_by_timer = observed_at >= deadline
+            if guard_off(status):
+                off_after_deadline = observed_at >= deadline
                 break
+            if status.get("enabled") and status.get("trialDeadline") != trial_deadline:
+                raise RuntimeError("A different protection session replaced the Wi-Fi trial")
             if status["mode"] == "locked":
                 locked = True
             if (recovered_at is None and locked and radio_on_at is not None
@@ -296,7 +326,7 @@ def trial(interface, user, baseline, report):
         if worker:
             worker.join()
         clean, pf_restored, final_ipv4, final_country = finish_trial(report, watchdog, interface, user,
-                                                                    original_pf, country, errors)
+                                                                    original_pf, country, trial_deadline, errors)
 
     in_window = [s for s in samples if s["ended"] < deadline] if samples else []
     connected = sum(s["result"] == "connected" for s in in_window)
@@ -306,12 +336,12 @@ def trial(interface, user, baseline, report):
     pf_hits = sum(s["pf_before"] is not None and s["pf_after"] is not None
                   and s["pf_after"] > s["pf_before"] for s in in_window)
     passed = (not errors and radio_off and locked and recovered_at is not None and post_return_https == country
-              and connected == 0 and after_recovery > 0 and pf_hits > 0 and disabled_by_timer and pf_restored
+              and connected == 0 and after_recovery > 0 and pf_hits > 0 and off_after_deadline and pf_restored
               and clean and final_ipv4 == "connected" and final_country == country)
     report.add("result", passed=passed, locked=locked, fresh_allow=recovered_at is not None,
                direct_attempts=len(in_window), direct_connections=connected, attempts_with_path=with_path,
                attempts_with_path_after_recovery=after_recovery, attempts_with_pf_counter_growth=pf_hits,
-               automatic_expiry=disabled_by_timer,
+               off_observed_after_deadline=off_after_deadline,
                pf_restored=pf_restored, errors=errors)
     return 0 if passed else 1
 
