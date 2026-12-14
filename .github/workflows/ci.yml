@@ -22,7 +22,9 @@ jobs:
       - name: Test core and firewall engine
         run: swift test
       - name: Check diagnostic scripts
-        run: python3 -m compileall -q Diagnostics
+        run: |
+          python3 -m compileall -q Diagnostics
+          python3 -m unittest discover -s Diagnostics -p 'test_*.py'
       - name: Check SMAppService prototype
         run: |
           bash -n Tools/build_smappservice_probe.sh
